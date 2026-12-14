@@ -1,5 +1,7 @@
 # MCP SuperAssistant G
 
+**[在 Windows 上从 Codex 或 Antigravity 调用 Gemini 网页版](GEMINI_EDGE_SUBAGENT.md)** — 通过无头 Edge 在临时对话中处理单次任务，由本地客户端审核回复并修改文件。
+
 <p align="center">
   <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G 横幅" width="640">
 </p>

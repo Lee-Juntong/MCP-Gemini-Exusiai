@@ -40,7 +40,10 @@
     "copy_env": "bash bash-scripts/copy_env.sh",
     "set-global-env": "bash bash-scripts/set_global_env.sh",
     "postinstall": "pnpm build:eslint && pnpm copy_env",
-    "module-manager": "pnpm -F module-manager start"
+    "module-manager": "pnpm -F module-manager start",
+    "test:gemini-edge": "node --test scripts/gemini-mcp.test.mjs scripts/gemini-turn.test.mjs scripts/gemini-output.test.mjs",
+    "gemini-edge-mcp": "node scripts/gemini-edge-mcp.mjs",
+    "start-gemini-edge": "node scripts/start-gemini-edge.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

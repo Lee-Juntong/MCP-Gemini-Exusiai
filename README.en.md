@@ -1,5 +1,7 @@
 # MCP SuperAssistant G
 
+**[Use Gemini Web from Codex or Antigravity on Windows](GEMINI_EDGE_SUBAGENT.md)** — Send a bounded task to a temporary chat in headless Edge. Your local harness reviews the response and applies file edits.
+
 <p align="center">
   <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G banner" width="640">
 </p>

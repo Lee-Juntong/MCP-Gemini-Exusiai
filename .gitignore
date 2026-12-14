@@ -45,6 +45,7 @@ docs/*
 # logs
 *.log
 logs/
+.gemini-edge-profile/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
