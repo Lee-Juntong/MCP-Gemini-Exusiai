@@ -4,13 +4,46 @@ Use the shared stdio server directly from your existing harness. No additional C
 
 ## Who reads and edits the files?
 
-For a bounded change, have the harness read the relevant lines, send a self-contained prompt, inspect the proposed diff, apply it locally and run the tests. The bridge accepts text and returns text. It has no project directory argument. A folder in the prompt grants no access and enforces no restriction.
+| Host decision | Tool | Local changes |
+|---|---|---|
+| Question, review, snippet, or context already in the host | `gemini_run` | Host decides what to apply |
+| Coordinated change to a known list of approved files | `gemini_workspace` | Preview by default, explicit `apply: true` writes |
+| Unknown scope, secrets, unsupported files, or workspace unavailable | Keep discovery local | Narrow the task before sharing |
+
+Both tools describe this choice during MCP discovery. Never silently expand the scope or paste rejected files into another tool.
+
+### Enable a task folder
+
+Set `GEMINI_WORKSPACE_ROOT` on the **server process** to an existing absolute local task directory. Use a fresh process per task for strict separation. With a shared project root the caller can request any permitted subfolder across calls. Leave the variable unset for inline-only operation. Restart the host connection to refresh discovery.
+
+For a registered Codex server add this setting to the task's configuration, substituting the actual folder.
+
+```toml
+[mcp_servers.gemini_edge.env]
+GEMINI_WORKSPACE_ROOT = 'C:\work\task-42'
+```
+
+For Antigravity, generate the scoped MCP entry and merge it into the task's server list. The optional argument adds the same environment setting.
+
+```powershell
+node scripts/gemini-edge-mcp.mjs --config C:\work\task-42
+```
+
+Example arguments for either host
+
+```json
+{"folder":".","files":["src/math.js","test/math.test.js"],"prompt":"Fix subtraction and add a regression test."}
+```
+
+The bridge sends the task, listed relative names and full contents to Google in one temporary chat. Gemini returns complete source blocks by numeric ID. Only the bridge opens files. No file discovery, shell, creation or deletion is available to Gemini. A preview returns changed lines. Apply generates a fresh answer, so review the actual diff and test locally. Use a disposable copy for untrusted edits.
+
+Limits are 1–8 existing UTF-8 source files, 16,000 bytes each, 4,000 task characters and 20,000 UTF-16 units per assembled prompt or response. Traversal, hidden path components, links, duplicate files and unsupported extensions are rejected. Check for secrets yourself. The bridge rechecks identities and contents before writing and attempts rollback on failure. Writes are in place and cannot guarantee atomicity across files or isolation from hostile concurrent filesystem changes. The scope applies only to this tool, independently of any permissions held by the host.
 
 In a disposable test, Antigravity called the registered tool and fixed a one-line subtraction bug. A live Codex session used the same server over stdio and applied the exact expected line after checking the original file was unchanged. Each file passed three arithmetic checks. Gemini needed one turn per fix. Antigravity CLI in noninteractive mode required a session-only permission for `mcp(gemini_edge/gemini_run)`.
 
 The [original WebCodex workflow](WEBCODEX_WINDOWS.en.md) supports interactive tool use. It can be useful when the relevant files are unknown and Gemini needs to choose what to inspect next. Each read whose result must inform a later edit adds a round trip. The ability to keep large tool results out of the host context may offset that cost on larger tasks. No direct WebCodex performance comparison was run.
 
-The headless bridge disables extensions. Enabling an existing WebCodex connection would expose its configured tools and project roots. If you need per-task access, use a separate worker with only the approved subtree copied into a disposable workspace. Expose only scoped file operations, exclude secrets, links and browser profiles, limit requests and bytes, and return a diff for local review. Discard the worker after the task. This isolation mode is a design proposal.
+
 
 ## First sign-in
 
@@ -64,7 +97,7 @@ Repeat `--task` up to five times for sequential tasks. The runner uses an epheme
 
 For initial sign-in or an expired login only, run `node scripts/start-gemini-edge.mjs --headful`, sign in to Google and close that dedicated browser. The launcher uses a Git-ignored profile under the repository. Never upload, back up with your source, or share that directory. To isolate it from the project set GEMINI_EDGE_PROFILE to a separate private directory in both environments before signing in. Keep the local debugging interface private.
 
-To register on another computer run `codex mcp add gemini_edge -- node <absolute-path-to-gemini-edge-mcp.mjs>` and set `tool_timeout_sec = 160` under `[mcp_servers.gemini_edge]`. The default deadline is 120 seconds per task, maximum 150. The prompt limit is 20,000 UTF-16 units. The default answer cap is 2,000 and maximum is 20,000. A timeout after submission can consume Gemini usage.
+To register on another computer run `codex mcp add gemini_edge -- node <absolute-path-to-gemini-edge-mcp.mjs>` and set `tool_timeout_sec = 160` under `[mcp_servers.gemini_edge]`. The default deadline is 120 seconds per task, maximum 300. For longer generations set the host timeout to 315 seconds and request timeout_ms up to 300000. The prompt limit is 20,000 UTF-16 units. The default answer cap is 2,000 and maximum is 20,000. A timeout after submission can consume Gemini usage.
 
 ## Privacy boundary
 
@@ -105,3 +138,30 @@ One call generated a JS truncation function. The parent reviewed the response, r
 Counts come from turn.completed.usage for each child Codex CLI run. They include context, tool discovery, prompt and result. They exclude this parent chat and Gemini internal usage. GEMINI_EDGE_METRICS=1 separately estimates serialized MCP traffic at four bytes per token.
 
 Windows working sets were sampled with psutil about every 0.2 seconds. The successful run had 348 samples. Edge started at 922.86 MiB with a restored Gemini tab alongside the blank tab. Peak Edge tree was 1,467.75 MiB, Node bridge 59.96 MiB and Codex tree excluding bridge 211.43 MiB. Simultaneous peak was 1,735.71 MiB. Shared pages can count multiple times. The sampling process, launcher and main desktop application were excluded.
+
+## Two-file benchmark on Windows
+
+Each CLI delegated once to Gemini Web to extend the real truncate helper with custom markers and add tests while preserving surrogate pairs. Each task used a fresh copy of both files. Inline received both sources and returned both edited files to a fixed-path benchmark writer. Workspace received names and applied edits directly. Timings include CLI startup through delivery, excluding independent verification.
+
+| Harness and mode | Input | Cache read | Output | Seconds | Host MiB | Bridge MiB | Edge MiB | Combined MiB | Tests passed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Codex inline | 40876 | 25728 | 2016 | 76.34 | 200.05 | 60.71 | 1046.26 | 1274.41 | 5/6 |
+| Codex workspace | 63674 | 37120 | 346 | 110.73 | 200.70 | 60.33 | 1010.06 | 1268.91 | 6/6 |
+| Antigravity inline | 26418 | 21504 | 8986 | 90.74 | 500.82 | 60.82 | 1125.50 | 1609.82 | 6/6 |
+| Antigravity workspace | 26400 | 37891 | 878 | 120.23 | 481.58 | 67.21 | 1035.94 | 1534.57 | 6/6 |
+
+All four implementations passed 630 independent checks. Codex inline added an incorrect assertion that a fitting string should receive a marker. Workspace reduced output tokens in both runs. Codex uncached input plus output rose from 17,164 to 26,900. Antigravity reported totals fell from 35,404 to 27,278. Its cache reads are separate. These are whole CLI task counters, including harness overhead. Gemini Web billing and marginal in-session usage are unavailable here.
+
+Peak working sets sampled every 200 ms can double-count shared memory. Combined peak uses simultaneous samples. Running Gemini Web in Edge required roughly 1 GiB of browser working set in both modes on this machine. The bridge shuts down Edge after each call. The measurements cannot isolate browser cost from page cost.
+
+One completed run per cell. Earlier inline attempts encountered CLI file permissions and generation timeouts at 120–150 seconds. The completed inline runs allowed 300 seconds for Codex and 150 for Antigravity. Workspace used the default deadline. An earlier JSON workspace prototype corrupted escaped newlines in both test files. The final protocol uses literal source blocks. No retries are included in the table. Treat the results as functional checks, not stable performance rankings.
+
+To reproduce, install Python psutil and the desired CLI, register the current server for Antigravity, and sign in to the dedicated Edge profile. Run sequentially. Each invocation prints its temporary directory. Review both generated files before executing the checker.
+
+```powershell
+python scripts/benchmark-gemini.py codex run
+python scripts/benchmark-gemini.py codex workspace
+python scripts/benchmark-gemini.py agy run
+python scripts/benchmark-gemini.py agy workspace
+node scripts/check-gemini-benchmark.mjs <reviewed-directory>
+```

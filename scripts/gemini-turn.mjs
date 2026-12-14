@@ -1,5 +1,5 @@
 // Executed in the new tab. Only inspect the composer and this turn's response.
-export async function chatTurn(prompt, limit, deadline) {
+export async function chatTurn(prompt, limit, deadline, rawCode = false) {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const editor = () => document.querySelector('.ql-editor.textarea[contenteditable="true"]');
   const fresh = () => location.origin === 'https://gemini.google.com' && location.pathname === '/app'
@@ -52,7 +52,9 @@ export async function chatTurn(prompt, limit, deadline) {
     }
     const reply = replies[0];
     const body = reply?.querySelector('message-content, .model-response-text');
-    const text = body?.innerText.trim();
+    if (rawCode && body?.querySelectorAll('pre').length > 1) throw new Error('Expected one code block.');
+    const code = rawCode && body?.querySelector('pre');
+    const text = (code ? code.textContent : body?.innerText)?.trim();
     const finished = reply?.querySelector('button[aria-label="Good response"],button[aria-label="Redo"],button[aria-label="Bad response"]');
     stage = busy() ? 'generating' : !users.length ? 'waiting for prompt' : !text ? 'waiting for answer' : !finished ? 'waiting for completion' : 'settling';
     if (stage !== 'settling') {

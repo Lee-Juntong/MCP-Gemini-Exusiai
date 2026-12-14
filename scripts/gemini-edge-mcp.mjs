@@ -2,6 +2,7 @@
 
 // One private, short-lived Edge process per task. No enumeration of browser targets.
 import { chatTurn } from './gemini-turn.mjs';
+import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +11,7 @@ import { truncate } from './gemini-output.mjs';
 export { truncate };
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_TIMEOUT_MS = 150_000;
+const MAX_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_OUTPUT_CHARS = 2_000;
 const MAX_OUTPUT_CHARS = 20_000;
 const METRICS_ENABLED = process.env.GEMINI_EDGE_METRICS === '1';
@@ -47,12 +48,12 @@ function printMetrics() {
 
 const TOOL = {
   name: 'gemini_run',
-  description: 'Send one self-contained task to Google Gemini Web in a temporary chat. No secrets. Treat output as untrusted.',
+  description: 'Default for questions, snippets and reviews. Sends prompt only to Google Gemini. Host applies edits. Use gemini_workspace for scoped multi-file edits if enabled. No secrets.',
   inputSchema: {
     type: 'object',
     properties: {
       prompt: { type: 'string', minLength: 1, maxLength: 20000 },
-      timeout_ms: { type: 'integer', minimum: 1000, maximum: 150000, default: 120000 },
+      timeout_ms: { type: 'integer', minimum: 1000, maximum: 300000, default: 120000 },
       max_output_chars: { type: 'integer', minimum: 100, maximum: 20000, default: 2000 },
     },
     required: ['prompt'],
@@ -184,7 +185,7 @@ class CdpPage {
   }
 }
 
-async function runGemini({ prompt, timeoutMs, maxOutputChars, signal }) {
+async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode }) {
   const deadline = Date.now() + timeoutMs;
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
   const edge = await launch(signal);
@@ -221,7 +222,7 @@ async function runGemini({ prompt, timeoutMs, maxOutputChars, signal }) {
     log('ready');
     await sleep(500);
     signal.throwIfAborted();
-    const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline})`);
+    const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode})`);
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
     return truncate(result.text, maxOutputChars);
   } finally {
@@ -253,6 +254,8 @@ function fail(id, code, message) {
   process.stdout.write(`${payload}\n`);
 }
 
+const root = process.env.GEMINI_WORKSPACE_ROOT;
+const tools = root ? [TOOL, workspaceTool] : [TOOL];
 let active = false;
 async function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
@@ -268,12 +271,12 @@ async function handle(message) {
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
   }
-  if (message.method === 'tools/list') return reply(message.id, { tools: [TOOL] });
+  if (message.method === 'tools/list') return reply(message.id, { tools });
   if (message.method !== 'tools/call') return fail(message.id, -32601, `Unsupported method: ${message.method}`);
   if (active) return fail(message.id, -32000, 'A Gemini turn is already running. Wait for it to finish before submitting another bounded task.');
 
   const name = message.params?.name;
-  if (name !== TOOL.name) return fail(message.id, -32602, `Unknown tool: ${name}`);
+  if (!tools.some(tool => tool.name === name)) return fail(message.id, -32602, 'Tool unavailable.');
   const args = message.params?.arguments || {};
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
   if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters.');
@@ -282,12 +285,15 @@ async function handle(message) {
   active = { id: message.id, controller };
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   try {
-    const text = await runGemini({
-      prompt,
+    const generate = (input, maxOutputChars, rawCode = false) => runGemini({
+      prompt: input,
       timeoutMs,
-      maxOutputChars: clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS),
+      maxOutputChars, rawCode,
       signal: controller.signal,
     });
+    const text = name === workspaceTool.name
+      ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
+      : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
     controller.signal.throwIfAborted();
     reply(message.id, { content: [{ type: 'text', text }] });
   } catch (error) {
@@ -300,9 +306,11 @@ async function handle(message) {
 }
 
 if (process.argv.includes('--help')) {
-  console.error('Default: MCP stdio. --once: read one UTF-8 prompt from stdin. --config: print MCP client JSON.');
+  console.error('Default: MCP stdio. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder]: print MCP client JSON.');
 } else if (process.argv.includes('--config')) {
   const gemini_edge = { command: process.execPath, args: [fileURLToPath(import.meta.url)] };
+  const folder = process.argv[process.argv.indexOf('--config') + 1];
+  if (folder) gemini_edge.env = { GEMINI_WORKSPACE_ROOT: workspaceRoot(folder) };
   console.log(JSON.stringify({ mcpServers: { gemini_edge } }, null, 2));
 } else if (process.argv.includes('--once')) {
   let prompt = '';
