@@ -1,6 +1,6 @@
 # MCP SuperAssistant G
 
-**[在 Windows 上从 Codex 或 Antigravity 调用 Gemini 网页版](GEMINI_EDGE_SUBAGENT.md)** — 通过无头 Edge 在临时对话中处理单次任务，使用 `gemini_run` 获取文本，或按需启用 `gemini_workspace` 预览并应用对任务文件夹内指定文件的修改。
+**[在 Windows 上从 Codex 或 Antigravity 调用 Gemini 网页版](GEMINI_EDGE_SUBAGENT.md)** — 通过无头 Edge 在临时对话中处理单次任务，配置任务目录后，修改已授权文件的编码任务优先使用 `gemini_workspace`，问答和独立代码片段使用 `gemini_run`。
 
 <p align="center">
   <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G 横幅" width="640">

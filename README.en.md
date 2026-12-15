@@ -1,6 +1,6 @@
 # MCP SuperAssistant G
 
-**[Use Gemini Web from Codex or Antigravity on Windows](GEMINI_EDGE_SUBAGENT.md)** — Send a bounded task to a temporary chat in headless Edge. Use `gemini_run` for text or opt into `gemini_workspace` to preview and apply edits to listed files in a task folder.
+**[Use Gemini Web from Codex or Antigravity on Windows](GEMINI_EDGE_SUBAGENT.md)** — Send a bounded task to a temporary chat in headless Edge. Prefer `gemini_workspace` for bounded coding tasks on approved files once a task folder is configured. Use `gemini_run` for questions and snippets.
 
 <p align="center">
   <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G banner" width="640">

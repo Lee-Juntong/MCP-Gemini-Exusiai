@@ -4,7 +4,7 @@ import os from 'node:os';
 
 export const workspaceTool = {
   name: 'gemini_workspace',
-  description: 'For coordinated edits across approved files. Sends only listed UTF-8 source files to Google. Relative paths under configured root. Preview by default. apply:true writes existing files. No shell. For inline tasks use gemini_run.',
+  description: 'Preferred for bounded coding tasks. Supply task and approved relative paths only. Sends listed UTF-8 files to Google. Preview by default. Use apply:true only for authorized writes, then review and test locally.',
   inputSchema: {
     type: 'object', required: ['prompt', 'folder', 'files'], additionalProperties: false,
     properties: {

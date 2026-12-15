@@ -48,7 +48,7 @@ function printMetrics() {
 
 const TOOL = {
   name: 'gemini_run',
-  description: 'Default for questions, snippets and reviews. Sends prompt only to Google Gemini. Host applies edits. Use gemini_workspace for scoped multi-file edits if enabled. No secrets.',
+  description: 'Questions, reviews and standalone snippets. Sends prompt only to Google. Prefer gemini_workspace for bounded code edits when available. Never paste rejected files or secrets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -254,8 +254,18 @@ function fail(id, code, message) {
   process.stdout.write(`${payload}\n`);
 }
 
-const root = process.env.GEMINI_WORKSPACE_ROOT;
-const tools = root ? [TOOL, workspaceTool] : [TOOL];
+// A task-specific server environment overrides the optional staging directory.
+const staging = !process.env.GEMINI_WORKSPACE_ROOT && process.argv[2] === '--staging-root'
+  ? workspaceRoot(process.argv[3]) : undefined;
+const root = process.env.GEMINI_WORKSPACE_ROOT || staging;
+const scopedTool = staging ? structuredClone(workspaceTool) : workspaceTool;
+if (staging) {
+  scopedTool.inputSchema.properties.folder = {
+    type: 'string', minLength: 1, not: { const: '.' },
+    description: 'Fresh task subfolder under ' + staging + '. Stage approved copies here and review before copying back.',
+  };
+}
+const tools = root ? [scopedTool, TOOL] : [TOOL];
 let active = false;
 async function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
@@ -268,6 +278,8 @@ async function handle(message) {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
+      ...(root && { instructions: 'Prefer gemini_workspace for bounded coding tasks on approved files. Send paths and task only. Use gemini_run for questions and snippets. Keep unsupported edits local.' +
+        (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
   }
@@ -291,6 +303,9 @@ async function handle(message) {
       maxOutputChars, rawCode,
       signal: controller.signal,
     });
+    if (staging && name === workspaceTool.name && args.folder === '.') {
+      throw new Error('Select a dedicated task subfolder under the staging root.');
+    }
     const text = name === workspaceTool.name
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
@@ -306,7 +321,7 @@ async function handle(message) {
 }
 
 if (process.argv.includes('--help')) {
-  console.error('Default: MCP stdio. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder]: print MCP client JSON.');
+  console.error('Default: MCP stdio. --staging-root <absolute-folder>: fallback workspace. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder]: print MCP client JSON.');
 } else if (process.argv.includes('--config')) {
   const gemini_edge = { command: process.execPath, args: [fileURLToPath(import.meta.url)] };
   const folder = process.argv[process.argv.indexOf('--config') + 1];

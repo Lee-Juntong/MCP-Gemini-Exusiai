@@ -25,6 +25,7 @@ test('harness handshake, discovery and rejected prompt require no browser', () =
   assert.equal(out.status, 0);
   const [init, list, rejected] = out.stdout.trim().split('\n').map(JSON.parse);
   assert.ok(init.result.capabilities.tools);
+  assert.equal(init.result.instructions, undefined);
   assert.deepEqual(list.result.tools.map(t => t.name), ['gemini_run']);
   assert.equal(rejected.error.code, -32602);
 });
@@ -45,8 +46,31 @@ test('workspace is opt-in for both discovery and calls', () => {
   ].map(m => JSON.stringify({jsonrpc:'2.0', ...m})).join('\n') + '\n';
   for (const root of ['', process.cwd()]) {
     const [list, call] = run([], input, root).stdout.trim().split('\n').map(JSON.parse);
-    assert.deepEqual(list.result.tools.map(t => t.name), root ? ['gemini_run','gemini_workspace'] : ['gemini_run']);
+    assert.deepEqual(list.result.tools.map(t => t.name), root ? ['gemini_workspace','gemini_run'] : ['gemini_run']);
     if (root) assert.equal(call.result.isError, true);
     else assert.equal(call.error.code, -32602);
   }
+});
+
+test('scoped clients get workspace-first routing and preview defaults', () => {
+  const input = ['initialize', 'tools/list'].map((method, id) =>
+    JSON.stringify({jsonrpc: '2.0', id, method})).join('\n') + '\n';
+  for (const [args, root] of [[[], process.cwd()], [['--staging-root', process.cwd()], '']]) {
+    const [init, list] = run(args, input, root).stdout.trim().split('\n').map(JSON.parse);
+    assert.match(init.result.instructions, /Prefer gemini_workspace/);
+    const [workspace, inline] = list.result.tools;
+    assert.equal(workspace.name, 'gemini_workspace');
+    assert.equal(workspace.inputSchema.properties.apply.default, false);
+    assert.equal(workspace.inputSchema.properties.folder.not?.const, root ? undefined : '.');
+    assert.match(inline.description, /Prefer gemini_workspace/);
+  }
+});
+
+test('staging rejects root-level tasks and yields to a task-specific environment', () => {
+  const input = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: {name: 'gemini_workspace', arguments: {prompt: 'edit', folder: '.', files: []}}}) + '\n';
+  const args = ['--staging-root', process.cwd()];
+  const error = root => JSON.parse(run(args, input, root).stdout).result.content[0].text;
+  assert.match(error(''), /dedicated task subfolder/);
+  assert.match(error(process.cwd()), /source files/);
 });

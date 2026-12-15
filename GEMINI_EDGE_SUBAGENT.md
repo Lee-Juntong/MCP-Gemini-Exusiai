@@ -6,11 +6,11 @@ Use the shared stdio server directly from your existing harness. No additional C
 
 | Host decision | Tool | Local changes |
 |---|---|---|
-| Question, review, snippet, or context already in the host | `gemini_run` | Host decides what to apply |
-| Coordinated change to a known list of approved files | `gemini_workspace` | Preview by default, explicit `apply: true` writes |
+| Bounded coding task on one or more approved files | Prefer `gemini_workspace` | Preview by default, explicit `apply: true` writes |
+| Question, review or standalone snippet | `gemini_run` | Host decides what to apply |
 | Unknown scope, secrets, unsupported files, or workspace unavailable | Keep discovery local | Narrow the task before sharing |
 
-Both tools describe this choice during MCP discovery. Never silently expand the scope or paste rejected files into another tool.
+Codex and Antigravity receive this preference in MCP initialization and tool descriptions. The host decides which tool to call. Reuse the current session. Send only the task and relative paths for workspace edits. Never silently expand the scope or paste rejected files into another tool.
 
 ### Enable a task folder
 
@@ -29,7 +29,9 @@ For Antigravity, generate the scoped MCP entry and merge it into the task's serv
 node scripts/gemini-edge-mcp.mjs --config C:\work\task-42
 ```
 
-Example arguments for either host
+For a persistent registration in either client, append `"--staging-root", "C:/work/gemini-staging"` to the server's argument list. Use an existing dedicated directory. The host should copy approved files into a fresh task subfolder, pass its relative name as `folder`, then review and test before copying changes back. Staging disallows `folder: "."`. The caller can select different subfolders across calls, so keep unrelated data out of staging. An explicit `GEMINI_WORKSPACE_ROOT` takes precedence and gives stronger per-task separation.
+
+Example arguments for either host with a task-specific root
 
 ```json
 {"folder":".","files":["src/math.js","test/math.test.js"],"prompt":"Fix subtraction and add a regression test."}
@@ -69,7 +71,20 @@ Ask the host to call `gemini_run` once with a self-contained prompt. If the host
 'Write a JS function that returns the median of three numbers.' | node scripts/gemini-edge-mcp.mjs --once
 ```
 
-## Current-session benchmark
+## Direct MCP benchmark in one Codex session
+
+For the same two-file truncation task as the CLI benchmark, an existing Codex session called the server over stdio through a small wrapper. No child Codex process ran. Inline sent both source files and received full replacements. Workspace sent the task and paths, applied edits to disposable copies and returned a receipt.
+
+| Mode | Generated call | Result and framing | Context growth | Above ping | Seconds | Tests passed |
+|---|---:|---:|---:|---:|---:|---:|
+| `gemini_workspace` | 119 | 43 | 162 | 107 | 96.6 | 6/6 |
+| `gemini_run` | 610 | 1,031 | 1,641 | 1,586 | 131.7 | 5/6 |
+
+Workspace added **90.1% fewer context tokens** in this pair. Both implementations passed 630 independent checks. Inline generated a faulty test expectation for a fitting string.
+
+Context growth is the difference between consecutive model-step input counters around each call (70,849 to 71,011 for workspace and 71,721 to 73,362 for inline). It already includes the generated call. Repeated pings added 55 tokens each. Setup, staging, saving the inline answer, verification and reporting are outside these deltas. One trial per mode measures marginal context growth only. Billing depends on prior context and cache reuse. Antigravity was measured separately in the CLI benchmark.
+
+## Earlier single-function benchmark
 
 Two calls from one live Codex conversation used Node stdio directly because the native MCP tool list in that session predated registration. Both returned the Unicode coding function. The harness returned only the answer text. No additional Codex process ran. A control used an MCP ping and returned OK.
 
@@ -150,7 +165,7 @@ Each CLI delegated once to Gemini Web to extend the real truncate helper with cu
 | Antigravity inline | 26418 | 21504 | 8986 | 90.74 | 500.82 | 60.82 | 1125.50 | 1609.82 | 6/6 |
 | Antigravity workspace | 26400 | 37891 | 878 | 120.23 | 481.58 | 67.21 | 1035.94 | 1534.57 | 6/6 |
 
-All four implementations passed 630 independent checks. Codex inline added an incorrect assertion that a fitting string should receive a marker. Workspace reduced output tokens in both runs. Codex uncached input plus output rose from 17,164 to 26,900. Antigravity reported totals fell from 35,404 to 27,278. Its cache reads are separate. These are whole CLI task counters, including harness overhead. Gemini Web billing and marginal in-session usage are unavailable here.
+All four implementations passed 630 independent checks. Codex inline added an incorrect assertion that a fitting string should receive a marker. Workspace reduced output tokens in both runs. Codex uncached input plus output rose from 17,164 to 26,900. Antigravity reported totals fell from 35,404 to 27,278. Its cache reads are separate. These are whole CLI task counters, including harness overhead. See the direct MCP benchmark above for marginal Codex context growth. Gemini Web billing is unavailable.
 
 Peak working sets sampled every 200 ms can double-count shared memory. Combined peak uses simultaneous samples. Running Gemini Web in Edge required roughly 1 GiB of browser working set in both modes on this machine. The bridge shuts down Edge after each call. The measurements cannot isolate browser cost from page cost.
 
