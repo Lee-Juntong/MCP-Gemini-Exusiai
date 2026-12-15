@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 
 // This fixture deliberately has no API for reading history, titles or links.
-for (const scenario of ['no toggle', 'visible sidebar', 'old chat', 'draft', 'mode lost', 'mode unavailable']) {
+for (const scenario of ['missing task', 'no toggle', 'visible sidebar', 'old chat', 'draft', 'mode lost', 'mode unavailable']) {
   test('does not send with ' + scenario, async t => {
-    let temporary = ['draft', 'mode lost'].includes(scenario);
+    let temporary = ['missing task', 'draft', 'mode lost'].includes(scenario);
     const input = {
       innerText: scenario === 'draft' ? 'keep' : '',
       focus() {},
@@ -34,8 +35,20 @@ for (const scenario of ['no toggle', 'visible sidebar', 'old chat', 'draft', 'mo
       t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
     }
     t.mock.method(globalThis, 'setTimeout', fn => fn());
-    const result = await chatTurn('test', 100, Date.now() + 10000);
-    assert.match(result.error, /Private chat|Temporary chat|empty signed-in|draft changed/);
+    const result = await chatTurn('test', 100, Date.now() + 10000, false, scenario === 'missing task' ? {mode:'task'} : undefined);
+    assert.match(result.error, /Task unavailable|Private chat|Temporary chat|empty signed-in|draft changed/);
     if (scenario === 'draft') assert.equal(input.innerText, 'keep');
   });
 }
+
+test('routing respects explicit choices and keeps workspace edits in chat by default', () => {
+  const prompt = 'multi-step research';
+  assert.equal(route({prompt}).mode, 'prefer-task');
+  assert.equal(route({prompt, files:['a.js']}).mode, 'chat');
+  assert.equal(route({prompt, mode:'chat'}).mode, 'chat');
+  assert.equal(route({prompt, mode:'task'}).mode, 'task');
+  assert.equal(route({prompt, effort:'auto', files:['a','b']}).effort, 'medium');
+  assert.equal(route({prompt, effort:'auto', files:['a','b','c']}).effort, 'high');
+  assert.throws(() => route({prompt, effort:'high', mode:'task'}));
+  assert.throws(() => route({prompt, mode:'bogus'}));
+});

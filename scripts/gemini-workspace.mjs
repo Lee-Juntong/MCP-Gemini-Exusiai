@@ -1,17 +1,21 @@
+import { controls } from './gemini-route.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { verify } from './gemini-verify.mjs';
 
 export const workspaceTool = {
   name: 'gemini_workspace',
-  description: 'Preferred for bounded coding tasks. Supply task and approved relative paths only. Sends listed UTF-8 files to Google. Preview by default. Use apply:true only for authorized writes, then review and test locally.',
+  description: 'Preferred for bounded coding tasks. Supply task and approved relative paths only. Sends listed UTF-8 files to Google. Preview by default. Use apply:true only for authorized writes, returns compact local checks. Request diff only for review.',
   inputSchema: {
     type: 'object', required: ['prompt', 'folder', 'files'], additionalProperties: false,
     properties: {
+      ...controls,
       prompt: { type: 'string', minLength: 1, maxLength: 4000 },
       folder: { type: 'string', description: 'Relative task directory, or . for configured root' },
       files: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8, uniqueItems: true },
       apply: { type: 'boolean', default: false },
+      diff: { type: 'boolean', default: false, description: 'Include proposed changes in the result.' },
       timeout_ms: { type: 'integer', minimum: 1000, maximum: 300000 },
     },
   },
@@ -90,9 +94,9 @@ export function workspaceRoot(root) {
 
 export async function workspace(root, args, generate, signal) {
   const canonical = workspaceRoot(root);
-  const { folder, files, prompt, apply = false } = args;
+  const { folder, files, prompt, apply = false, diff = false } = args;
   check(Object.keys(args).every(key => Object.hasOwn(workspaceTool.inputSchema.properties, key)) &&
-    typeof apply === 'boolean' && typeof prompt === 'string' && prompt.trim() && prompt.length <= 4000 &&
+    typeof diff === 'boolean' && typeof apply === 'boolean' && typeof prompt === 'string' && prompt.trim() && prompt.length <= 4000 &&
     Array.isArray(files) && files.length && files.length <= 8, 'Expected task, folder, and 1–8 source files.');
   const directory = folder === '.' ? [] : parts(folder);
   const handles = [];
@@ -163,7 +167,27 @@ export async function workspace(root, args, generate, signal) {
       check(entry.bytes.equals(read(entry.fd)), 'Concurrent modification. No writes.');
     }
     if (!changes.length) return 'No changes.';
-    if (!apply) return 'Preview only\n' + changes.map(c => preview(c.name,c.text,c.next.toString())).join('\n');
+    const details = () => changes.map(c => preview(c.name, c.text, c.next.toString())).join('\n');
+    const snapshot = entries.map(({ name, bytes, id }) => ({
+      name, bytes: changes.find(c => c.id === id)?.next ?? bytes,
+    }));
+    const tests = process.env.GEMINI_VERIFY_TESTS === '1' &&
+      snapshot.some(f => /\.(test|spec)\.[cm]?js$/i.test(f.name));
+    let summary;
+    try {
+      summary = await verify(snapshot, { tests, signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error('No writes. ' + error.message + (diff ? '\n' + details() : ''));
+    }
+    signal.throwIfAborted();
+    for (const entry of entries) {
+      entry.validate();
+      check(entry.bytes.equals(read(entry.fd)), 'Concurrent modification. No writes.');
+    }
+    const result = changes.map(c => c.name).join(', ') + '. ' + summary +
+      (tests ? '' : '. Tests not run') + (diff ? '\n' + details() : '');
+    if (!apply) return 'Preview only. ' + result;
     const attempted = [];
     try {
       for (const item of changes) {
@@ -181,7 +205,7 @@ export async function workspace(root, args, generate, signal) {
       if (failed) throw new Error('Rollback incomplete. Inspect the task folder.');
       throw error;
     }
-    return 'Applied: ' + changes.map(c => c.name).join(', ') + '. Review and test locally.';
+    return 'Applied: ' + result;
   } finally {
     for (const fd of handles) fs.closeSync(fd);
   }

@@ -37,15 +37,30 @@ Example arguments for either host with a task-specific root
 {"folder":".","files":["src/math.js","test/math.test.js"],"prompt":"Fix subtraction and add a regression test."}
 ```
 
-The bridge sends the task, listed relative names and full contents to Google in one temporary chat. Gemini returns complete source blocks by numeric ID. Only the bridge opens files. No file discovery, shell, creation or deletion is available to Gemini. A preview returns changed lines. Apply generates a fresh answer, so review the actual diff and test locally. Use a disposable copy for untrusted edits.
+The bridge sends the task, listed relative names and full contents to Google in one temporary chat. Gemini returns complete source blocks by numeric ID. Only the bridge opens files. No file discovery, shell, creation or deletion is available to Gemini. A preview returns filenames and a verification summary. Set `diff: true` in the original call when review is needed. A new call generates a fresh answer. For already applied edits, inspect the staged files locally to review the same result. Use a disposable copy for untrusted edits.
 
 Limits are 1–8 existing UTF-8 source files, 16,000 bytes each, 4,000 task characters and 20,000 UTF-16 units per assembled prompt or response. Traversal, hidden path components, links, duplicate files and unsupported extensions are rejected. Check for secrets yourself. The bridge rechecks identities and contents before writing and attempts rollback on failure. Writes are in place and cannot guarantee atomicity across files or isolation from hostile concurrent filesystem changes. The scope applies only to this tool, independently of any permissions held by the host.
 
 In a disposable test, Antigravity called the registered tool and fixed a one-line subtraction bug. A live Codex session used the same server over stdio and applied the exact expected line after checking the original file was unchanged. Each file passed three arithmetic checks. Gemini needed one turn per fix. Antigravity CLI in noninteractive mode required a session-only permission for `mcp(gemini_edge/gemini_run)`.
 
-The [original WebCodex workflow](WEBCODEX_WINDOWS.en.md) supports interactive tool use. It can be useful when the relevant files are unknown and Gemini needs to choose what to inspect next. Each read whose result must inform a later edit adds a round trip. The ability to keep large tool results out of the host context may offset that cost on larger tasks. No direct WebCodex performance comparison was run.
+The [original WebCodex workflow](WEBCODEX_WINDOWS.en.md) supports interactive tool use. It can be useful when the relevant files are unknown and Gemini needs to choose what to inspect next. Each read whose result must inform a later edit adds a round trip. The ability to keep large tool results out of the host context may offset that cost on larger tasks. See the restricted WebCodex comparison below.
 
 
+
+## Compact verification
+
+By default the bridge checks syntax for listed .js, .mjs and .cjs files before applying any changes. Other formats receive no language checks. A failed check blocks writes. The default result omits code, including on failure. With `diff: true` a verification failure also includes the proposed changes.
+
+Set `GEMINI_VERIFY_TESTS=1` in the server environment only for trusted tasks where executing generated JavaScript is acceptable. Include the relevant .test or .spec files and their dependencies in the allowlist. Without a matching test file the summary reports that tests did not run. This runner targets self-contained Node tests. It copies only the listed files to a temporary directory and runs Node with restricted read access, an empty environment, no network permission, bounded output and a ten-second timeout per process. Node permissions do not provide hostile-code isolation. Use a disposable OS sandbox for untrusted tests. Verification requires a Node release supporting `--permission` and `--allow-net`, tested on 25.8.1.
+
+## Gemini Web mode and thinking level
+
+Both tools accept optional `mode` and `effort` arguments. The bridge always requires a new temporary session with hidden navigation.
+
+- `mode: "chat"` requests Chat. Omit effort to preserve the current model setting or use `low`, `medium` or `high`. The bridge checks the selected level before sending. A model without a thinking picker may reject explicit effort.
+- `effort: "auto"` picks low for short inline prompts, medium for workspace edits or over 500 prompt characters, and high for more than two files or over 4,000 characters. This is a local heuristic.
+- `mode: "auto"` is the default. It keeps workspace edits in Chat. Inline requests mentioning background research, long-running research or multi-step research can prefer Task when a private Task control is available and no effort is supplied.
+- `mode: "task"` is experimental. It requires a selectable Task control in the temporary composer, rejects effort and stops before sending if isolation or selection cannot be confirmed. The tested account offered no such control. The adapter still expects a single response within the MCP deadline. It cannot manage persistent background jobs.
 
 ## First sign-in
 
@@ -70,6 +85,19 @@ Ask the host to call `gemini_run` once with a self-contained prompt. If the host
 ```powershell
 'Write a JS function that returns the median of three numbers.' | node scripts/gemini-edge-mcp.mjs --once
 ```
+
+## Compact results versus full diff review
+
+One successful run per cell on the two-file marker task in a live Codex session. Both paths staged the same two files and checked the generated tests and 630 reference cases. The compact runner invoked the local checker directly and returned the summary in one call. WebCodex used the 0.5.1 server, runner and SSE proxy with a restricted two-turn client in place of the browser extension. The comparison excludes extension UI costs.
+
+| Path | Full diff tokens | Compact tokens | Reduction | Seconds before → after | Combined peak MiB before → after |
+|---|---:|---:|---:|---:|---:|
+| Workspace | 1,083 | 120 | 88.9% | 45.20 → 242.96 | 1,130.74 → 1,111.12 |
+| WebCodex | 1,005 | 126 | 87.5% | 45.45 → 61.67 | 1,293.43 → 1,279.54 |
+
+Compact staging took 0.150 and 0.058 seconds respectively. Final verification took 0.293 and 0.338 seconds. Both passed 6/6 tests and 630/630 reference checks. The compact workspace run also ran automatic syntax checks before applying. The benchmark checker executed tests separately on the staged outputs for both paths.
+
+Tokens measure total marginal context growth across each successful scripted operation, including the call and returned metrics. The task and filenames were predefined in the benchmark wrapper. Codex input counters moved from 121,312 to 121,432 and from 140,533 to 140,659. This excludes one-time preparation, failed attempts, subsequent reporting and billing for existing context. The original full-diff runs included a separate review and verification call. The compact runs skipped manual review. Earlier attempts encountered proxy startup and second-turn failures. Timing includes staging and verification but excludes tool approval delays. Latency varied substantially and the sample cannot establish a speed benefit.
 
 ## Direct MCP benchmark in one Codex session
 

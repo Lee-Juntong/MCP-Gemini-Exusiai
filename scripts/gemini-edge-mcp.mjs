@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 // One private, short-lived Edge process per task. No enumeration of browser targets.
+import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge } from './start-gemini-edge.mjs';
@@ -52,6 +53,7 @@ const TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
+      ...controls,
       prompt: { type: 'string', minLength: 1, maxLength: 20000 },
       timeout_ms: { type: 'integer', minimum: 1000, maximum: 300000, default: 120000 },
       max_output_chars: { type: 'integer', minimum: 100, maximum: 20000, default: 2000 },
@@ -185,7 +187,7 @@ class CdpPage {
   }
 }
 
-async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode }) {
+async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode, selection }) {
   const deadline = Date.now() + timeoutMs;
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
   const edge = await launch(signal);
@@ -216,13 +218,13 @@ async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode })
       const ready = await page.evaluate(`document.readyState === 'complete' && location.origin === 'https://gemini.google.com' &&
         !!document.querySelector('.ql-editor.textarea') && !!document.querySelector('a[href*="SignOutOptions"]')`);
       if (ready) break;
-      if (Date.now() > deadline - timeoutMs + 23000) throw new Error('Open Edge with --headful and check Gemini sign-in.');
+      if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Open Edge with --headful and check Gemini sign-in.');
       await sleep(250);
     }
     log('ready');
     await sleep(500);
     signal.throwIfAborted();
-    const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode})`);
+    const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
     return truncate(result.text, maxOutputChars);
   } finally {
@@ -297,10 +299,11 @@ async function handle(message) {
   active = { id: message.id, controller };
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   try {
+    const selection = route(args);
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
       timeoutMs,
-      maxOutputChars, rawCode,
+      maxOutputChars, rawCode, selection,
       signal: controller.signal,
     });
     if (staging && name === workspaceTool.name && args.folder === '.') {

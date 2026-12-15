@@ -6,7 +6,7 @@ import os from 'node:os';
 import { workspace } from './gemini-workspace.mjs';
 
 const block = (id, text) => '<<<FILE ' + id + '>>>\n' + text + '\n<<<END>>>';
-const edits = block(0, 'first\\n') + '\n' + block(1, 'second');
+const edits = block(0, '// first\\n') + '\n' + block(1, 'second');
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -31,7 +31,7 @@ test('only listed files sent, preview by default, apply preserves escapes and CR
   }), /Preview only/);
   assert.deepEqual(read(), ['old\r\n', 'other']);
   assert.match(await run({apply:true}), /Applied: a.js, b.js/);
-  assert.deepEqual(read(), ['first\\n\r\n','second']);
+  assert.deepEqual(read(), ['// first\\n\r\n','second']);
 });
 
 test('reject invalid scopes before generation', async t => {
@@ -76,4 +76,34 @@ test('restore both originals on second write failure', async t => {
   });
   await assert.rejects(run({apply:true}), /disk failure/);
   assert.deepEqual(read(), ['old\r\n','other']);
+});
+
+test('compact previews omit source and explicit diffs include it', async t => {
+  const { run } = fixture(t);
+  const summary = await run();
+  assert.match(summary, /Syntax 2\/2/);
+  assert.doesNotMatch(summary, /first|second/);
+  assert.match(await run({ diff: true }), /\+second/);
+});
+
+test('invalid JavaScript cannot be applied', async t => {
+  const { run, read } = fixture(t);
+  await assert.rejects(run({ apply: true }, () => block(0, 'function (')), /Syntax check failed/);
+  assert.deepEqual(read(), ['old\r\n', 'other']);
+});
+
+test('opt-in local tests check proposed files before writes', async t => {
+  const { run, read, a } = fixture(t);
+  const old = process.env.GEMINI_VERIFY_TESTS;
+  t.after(() => {
+    if (old === undefined) delete process.env.GEMINI_VERIFY_TESTS;
+    else process.env.GEMINI_VERIFY_TESTS = old;
+  });
+  process.env.GEMINI_VERIFY_TESTS = '1';
+  fs.writeFileSync(path.join(path.dirname(a), 'a.test.cjs'),
+    "require('node:test')('value', () => require('node:assert').equal(require('./a.js'), 42));");
+  const args = { apply: true, files: ['a.js', 'a.test.cjs'] };
+  await assert.rejects(run(args, () => block(0, 'module.exports = 1')), /Tests failed/);
+  assert.equal(read()[0], 'old\r\n');
+  assert.match(await run(args, () => block(0, 'module.exports = 42')), /tests 1\/1/);
 });
