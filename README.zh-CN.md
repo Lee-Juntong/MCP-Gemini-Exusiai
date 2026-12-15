@@ -152,8 +152,8 @@ Proxy 启动后，在扩展侧栏连接设置中选 **SSE**、**Server URI** 填
 ### v0.3.2（2026-12-15）
 
 - **不再因 `google:search` 或编造工具名卡死在「运行」。** 在 AI Studio（Playground / Build Apps）与 Gemini 上，不存在的工具调用会直接本地报错并回传可用工具清单（0 次远端代理调用），对 `google:search` 等网页原生搜索给出专属提示且不在 Gemini 重复塞入完整指令，每任务最多自动纠偏 2 轮防死循环，第 3 轮停在「运行」且三端手动点击「运行」（含半自动模式）均可正常回传，禁用工具与 `browser_*` 继续严格拦截；同时支持大型 MCP 服务端完整翻页拉取工具，后台心跳刷新不再误打断运行中的工具。
-- **普通 JSON 与格式漂移不再冒出转圈的 `unknown` 假卡片。** 普通 JSON 与 `{"type": "tool_call"}` / `{"tool": ..., "arguments": ...}` 漂移块不再被误渲染成卡死的 `unknown` 加载卡片，流式输出中途截断时清晰进入中断态并提供「查看原文」按钮（0 误执行）；Gemini 格式自愈同步支持 `tool_call`、`arguments` / `params` / `parameters`、`{name, arguments}` 以及 Task 模式的思考折叠栏与完成状态条（仍绝不直接执行裸 JSON）。
-- **补齐自动化测试与默认英文 README。** 补充侧栏工具面板、自定义指令导入导出、混合多服务闭环及 Windows WebCodex 启动脚本自动化测试与 CI 校验，并将仓库首页 `README.md` 默认切换为英文（中文版移至 [README.zh-CN.md](README.zh-CN.md)）。
+- **普通 JSON 与中途截断流不再冒出转圈的 `unknown` 假卡片。** 普通 JSON 与 `{"type": "tool_call"}` 漂移块不再被误渲染成卡死的 `unknown` 加载卡片；真实 MCP 流式输出中途截断时，清晰进入中断态并提供「查看原文」按钮（0 误执行）。
+- **修复 Gemini 任务模式下 `{"tool": ..., "arguments": ...}` 等格式漂移卡死无提示。** Gemini 格式自愈新增兼容 `arguments` / `params` / `parameters`、`{name, arguments}` 与 `tool_call` 漂移写法，并适配 Task 模式的思考折叠栏与「已完成」状态条，不再静默卡住且无按钮（仍绝不直接执行裸 JSON）。
 
 ### v0.3.1（2026-12-11）
 
