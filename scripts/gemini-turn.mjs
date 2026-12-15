@@ -11,8 +11,10 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     .every(el => getComputedStyle(el).visibility === 'hidden' || getComputedStyle(el).display === 'none');
   if (!fresh() || !signed() || !sidebarHidden()) return { error: 'Private chat unavailable.' };
   if (!temporary()) {
-    const toggle = document.querySelector('button[aria-label="Turn on temporary chat" i]');
-    if (!toggle) return { error: 'Temporary chat unavailable. Nothing sent.' };
+    const findToggle = () => document.querySelector('button[aria-label="Turn on temporary chat" i]');
+    for (let i = 0; i < 25 && !findToggle() && fresh(); i++) await wait(150);
+    const toggle = findToggle();
+    if (!toggle || !fresh() || !sidebarHidden()) return { error: 'Temporary chat unavailable. Nothing sent.' };
     toggle.click();
     for (let i = 0; i < 40 && !temporary(); i++) await wait(100);
     await wait(300);
@@ -28,7 +30,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   const selected = el => ['aria-pressed', 'aria-selected', 'aria-checked']
     .some(key => el?.getAttribute(key) === 'true');
   const task = control('task');
-  const useTask = selection.mode === 'task' || (selection.mode === 'prefer-task' && !!task);
+  const useTask = selection.mode === 'task';
   const chosen = useTask ? task : control('chat');
   const confirmed = () => useTask ? selected(control('task')) : !selected(control('task'));
   if (useTask && !task) return { error: 'Task unavailable in temporary chat. Nothing sent.' };
@@ -38,6 +40,20 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   }
   if (!confirmed() || !temporary() || !fresh() || !sidebarHidden()) {
     return { error: 'Private mode unconfirmed. Nothing sent.' };
+  }
+  const modelPicker = () => document.querySelector('bard-mode-switcher button');
+  const modelMatches = () => !selection.model ||
+    modelPicker()?.ariaLabel?.toLowerCase().split(/\s+/).includes(selection.model);
+  for (let i = 0; selection.model && !modelPicker()?.ariaLabel && i < 30; i++) await wait(150);
+  if (!modelMatches()) {
+    modelPicker()?.click();
+    for (let i = 0; !document.querySelector('[role=menu] gem-menu-item[aria-checked]') && i < 20; i++) await wait(150);
+    const choice = [...document.querySelectorAll('[role=menu] gem-menu-item[aria-checked]')]
+      .find(el => el.innerText.trim().toLowerCase().endsWith(' ' + selection.model));
+    if (!choice || choice.getAttribute('aria-disabled') === 'true') return { error: 'Model unavailable. Nothing sent.' };
+    choice.click();
+    for (let i = 0; !modelMatches() && i < 20; i++) await wait(150);
+    if (!modelMatches()) return { error: 'Model unconfirmed. Nothing sent.' };
   }
   if (selection.effort) {
     const picker = document.querySelector('bard-mode-switcher button');
@@ -55,30 +71,35 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       await open();
     }
     if (!selected(option())) return { error: 'Thinking level unavailable. Nothing sent.' };
-    picker.click();
-    await wait(400);
+    if (level()) picker.click();
+    await wait(1200);
   }
   if (!temporary() || !confirmed() || !fresh() || editor() !== input || input.innerText.trim() || !sidebarHidden()) {
     return { error: 'Private composer changed. Nothing sent.' };
   }
   input.focus();
-  input.textContent = prompt;
-  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: prompt }));
-  let sent = false;
+  if (prompt.includes('\n') || !document.execCommand?.('insertText', false, prompt)) {
+    input.textContent = prompt;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: prompt }));
+  }
+  let sent = false, submitted, first;
   let stage = 'waiting for send';
   let previous = '';
   let stableSince = 0;
-  let route;
+  let route, continuation, originalUser, originalReply;
+  const sameTurn = (users, replies) => users[0] === originalUser && replies[0] === originalReply;
+
   while (Date.now() < deadline - 1500) {
     await wait(sent ? 300 : 100);
     if (Date.now() >= deadline) break;
     if (!sent) {
-      if (!confirmed() || !temporary() || !sidebarHidden() || !fresh() || busy() || editor() !== input || input.innerText.trim().replaceAll('\r', '') !== prompt.replaceAll('\r', '')) {
+      if (!modelMatches() || !confirmed() || !temporary() || !sidebarHidden() || !fresh() || busy() || editor() !== input || input.innerText.trim().replaceAll('\r', '') !== prompt.replaceAll('\r', '')) {
         return { error: 'Gemini draft changed. Send cancelled.' };
       }
       const send = document.querySelector('button[aria-label="Send message"],button.send-button');
       if (!send?.getClientRects().length || send.disabled) continue;
       sent = true;
+      submitted = Date.now();
       send.click();
       continue;
     }
@@ -86,16 +107,21 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (path !== '/app') route ??= path;
     const users = document.querySelectorAll('user-query');
     const replies = document.querySelectorAll('model-response');
-    if ((route && route !== path) || users.length > 1 || replies.length > 1) {
+    const limitTurns = continuation === 'message' ? 2 : 1;
+    if ((route && route !== path) || users.length > limitTurns || replies.length > limitTurns ||
+        (continuation && !sameTurn(users, replies))) {
       return { error: 'Gemini conversation changed.' };
     }
-    const reply = replies[0];
+    const reply = replies[limitTurns - 1];
     const body = reply?.querySelector('message-content, .model-response-text');
     if (rawCode && body?.querySelectorAll('pre').length > 1) throw new Error('Expected one code block.');
     const code = rawCode && body?.querySelector('pre');
     const text = (code ? code.textContent : body?.innerText)?.trim();
+    if (text) first ??= Date.now();
     const finished = reply?.querySelector('button[aria-label="Good response"],button[aria-label="Redo"],button[aria-label="Bad response"]');
-    stage = busy() ? 'generating' : !users.length ? 'waiting for prompt' : !text ? 'waiting for answer' : !finished ? 'waiting for completion' : 'settling';
+    const resume = reply?.querySelector('button[aria-label="Continue generating" i]');
+    const canResume = resume?.getClientRects().length && !resume.disabled;
+    stage = busy() ? 'generating' : !users.length ? 'waiting for prompt' : !text ? 'waiting for answer' : !finished && !canResume ? 'waiting for completion' : 'settling';
     if (stage !== 'settling') {
       previous = '';
       continue;
@@ -104,7 +130,40 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       previous = text;
       stableSince = Date.now();
     } else if (Date.now() - stableSince >= 800) {
-      return { text: text.slice(0, limit + 1) };
+      const incomplete = rawCode && text.startsWith('<<<EDIT ') && !text.endsWith('<<<END>>>');
+      if (!useTask && !continuation && (canResume || incomplete) && text.length < limit &&
+          Date.now() + 3000 < deadline && sidebarHidden() && signed() && users.length === 1 &&
+          replies.length === 1 && modelMatches()) {
+        originalUser = users[0];
+        originalReply = reply;
+        if (canResume) {
+          continuation = 'button';
+          resume.click();
+        } else {
+          // Request a complete replacement answer. Never concatenate partial edits.
+          const follow = 'Continue. Return the entire corrected set of EDIT blocks from the beginning, ending in <<<END>>>.';
+          const box = editor();
+          if (!box || box.innerText.trim()) return { error: 'Continuation composer unavailable.' };
+          box.focus();
+          if (!document.execCommand('insertText', false, follow)) return { error: 'Cannot prepare continuation.' };
+          await wait(600);
+          const send = document.querySelector('button[aria-label="Send message"],button.send-button');
+          if (!send?.getClientRects().length || send.disabled || busy() || box.innerText.trim() !== follow ||
+              editor() !== box || location.pathname !== path || !signed() || !sidebarHidden() || !modelMatches() ||
+              !sameTurn(document.querySelectorAll('user-query'), document.querySelectorAll('model-response'))) {
+            return { error: 'Conversation changed. Continuation cancelled.' };
+          }
+          continuation = 'message';
+          send.click();
+        }
+        previous = '';
+        continue;
+      }
+      if (canResume || incomplete) return { error: 'Incomplete answer. No edits applied.' };
+      return { text: text.slice(0, limit + 1), timing: {
+        continuations: Number(!!continuation),
+        first: first - submitted, generation: stableSince - first, settle: Date.now() - stableSince,
+      } };
     }
   }
   return { error: 'Gemini timed out while ' + stage + '.' };

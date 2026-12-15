@@ -6,8 +6,9 @@ Use the shared stdio server directly from your existing harness. No additional C
 
 | Host decision | Tool | Local changes |
 |---|---|---|
-| Bounded coding task on one or more approved files | Prefer `gemini_workspace` | Preview by default, explicit `apply: true` writes |
-| Question, review or standalone snippet | `gemini_run` | Host decides what to apply |
+| Short question or small edit | Original host agent | Handle locally unless explicitly delegated |
+| Substantial bounded coding task on one or more approved files | Prefer `gemini_workspace` | Preview by default, explicit `apply: true` writes |
+| Delegated review or analysis | `gemini_run` | Host decides what to apply |
 | Unknown scope, secrets, unsupported files, or workspace unavailable | Keep discovery local | Narrow the task before sharing |
 
 Codex and Antigravity receive this preference in MCP initialization and tool descriptions. The host decides which tool to call. Reuse the current session. Send only the task and relative paths for workspace edits. Never silently expand the scope or paste rejected files into another tool.
@@ -37,7 +38,7 @@ Example arguments for either host with a task-specific root
 {"folder":".","files":["src/math.js","test/math.test.js"],"prompt":"Fix subtraction and add a regression test."}
 ```
 
-The bridge sends the task, listed relative names and full contents to Google in one temporary chat. Gemini returns complete source blocks by numeric ID. Only the bridge opens files. No file discovery, shell, creation or deletion is available to Gemini. A preview returns filenames and a verification summary. Set `diff: true` in the original call when review is needed. A new call generates a fresh answer. For already applied edits, inspect the staged files locally to review the same result. Use a disposable copy for untrusted edits.
+The bridge sends the task, listed relative names and full contents to Google in one temporary chat. Gemini returns targeted replacements by numeric file ID and original line range, or appends at EOF. The bridge rejects overlaps and out-of-range edits. Only the bridge opens files. No file discovery, shell, creation or deletion is available to Gemini. A preview returns filenames and a verification summary. Set `diff: true` in the original call when review is needed. A new call generates a fresh answer. For already applied edits, inspect the staged files locally to review the same result. Use a disposable copy for untrusted edits.
 
 Limits are 1–8 existing UTF-8 source files, 16,000 bytes each, 4,000 task characters and 20,000 UTF-16 units per assembled prompt or response. Traversal, hidden path components, links, duplicate files and unsupported extensions are rejected. Check for secrets yourself. The bridge rechecks identities and contents before writing and attempts rollback on failure. Writes are in place and cannot guarantee atomicity across files or isolation from hostile concurrent filesystem changes. The scope applies only to this tool, independently of any permissions held by the host.
 
@@ -53,14 +54,47 @@ By default the bridge checks syntax for listed .js, .mjs and .cjs files before a
 
 Set `GEMINI_VERIFY_TESTS=1` in the server environment only for trusted tasks where executing generated JavaScript is acceptable. Include the relevant .test or .spec files and their dependencies in the allowlist. Without a matching test file the summary reports that tests did not run. This runner targets self-contained Node tests. It copies only the listed files to a temporary directory and runs Node with restricted read access, an empty environment, no network permission, bounded output and a ten-second timeout per process. Node permissions do not provide hostile-code isolation. Use a disposable OS sandbox for untrusted tests. Verification requires a Node release supporting `--permission` and `--allow-net`, tested on 25.8.1.
 
-## Gemini Web mode and thinking level
+## Model, account and continuation
 
-Both tools accept optional `mode` and `effort` arguments. The bridge always requires a new temporary session with hidden navigation.
+Keep short questions and small edits local. This is guidance for the host. An explicit MCP call delegates the task.
 
-- `mode: "chat"` requests Chat. Omit effort to preserve the current model setting or use `low`, `medium` or `high`. The bridge checks the selected level before sending. A model without a thinking picker may reject explicit effort.
-- `effort: "auto"` picks low for short inline prompts, medium for workspace edits or over 500 prompt characters, and high for more than two files or over 4,000 characters. This is a local heuristic.
-- `mode: "auto"` is the default. It keeps workspace edits in Chat. Inline requests mentioning background research, long-running research or multi-step research can prefer Task when a private Task control is available and no effort is supplied.
-- `mode: "task"` is experimental. It requires a selectable Task control in the temporary composer, rejects effort and stops before sending if isolation or selection cannot be confirmed. The tested account offered no such control. The adapter still expects a single response within the MCP deadline. It cannot manage persistent background jobs.
+- Delegated requests default to Neon High in a temporary Chat. Set `effort` to `low`, `medium` or `high`. Automatic effort also means High.
+- Automatic model selection uses Carbon High for more than two files or more than 4,000 prompt characters. Override with `model` set to `neon` or `carbon`.
+- `mode` defaults to automatic Chat. Explicit `task` requires Carbon and a confirmed private Task control. Omit effort for Task. Neither benchmark profile exposed private Task in the tested composer. There is no fallback to a saved chat.
+- If Chat offers Continue generating or a structured edit ends mid-block, allow one continuation within the same deadline. For incomplete edits request the complete patch again and discard the partial reply. Never retry a service error or switch accounts automatically on failure.
+
+Use a separate profile for the second account. Set `GEMINI_SECONDARY_PROFILE` in the MCP server environment as well as during sign-in. Close the sign-in window before running tasks.
+
+```powershell
+$env:GEMINI_SECONDARY_PROFILE = Join-Path $env:LOCALAPPDATA 'GeminiEdgeMCP/neon'
+node scripts/start-gemini-edge.mjs --headful --account secondary
+```
+
+With this setting Neon uses the secondary profile and Carbon uses the primary. Otherwise both use the primary. Supply `account` as `primary` or `secondary` to override. Only the host configures profile paths. Keep browser data outside shared folders.
+
+## Effort trials on December 15, 2026
+
+[Recorded attempts](docs/gemini-effort-trials.csv) used the same two-file truncation task, staging and verification as below. The two workflows shared a model and account within each series. WebCodex used the restricted two-turn client, server, runner and proxy without the extension sidebar. Workspace used line edits. Each pass required both files changed, generated tests passing and 630 reference cases passing.
+
+The table compares medians for verified successes only. Seconds include staging, browser and verification. MiB is the peak summed process-tree working set sampled every 200 ms. Tokens are marginal Codex context growth from the fixed local wrapper returning a short status, including failed attempts where measured.
+
+| Neon effort | Workspace seconds / MiB | WebCodex seconds / MiB | Workspace / WebCodex passed | Workspace / WebCodex tokens |
+|---|---:|---:|---:|---:|
+| Low | 26.0 / 1037 | 47.7 / 1141 | 1/2 and 2/2 | 57.5 / 59 |
+| Medium | 42.2 / 1041 | 167.0 / 1131 | 2/2 and 2/2 | 57 / 59 |
+| High | 59.2 / 1051 | 102.3 / 1142 | 2/2 and 2/2 | 57 / 59 |
+
+The failed Low workspace trial could not confirm temporary chat and sent nothing. WebCodex Medium has one clean token reading because a user message interrupted the other. The first two Low readings include adjacent commentary or reasoning in the session log and are less reliable. The wrapper predefines the task and filenames. These figures exclude setup and Gemini's own tokens.
+
+| Carbon effort | Workspace passed | WebCodex passed | Verified seconds / peak MiB, workspace then WebCodex | Live status tokens, workspace / WebCodex |
+|---|---:|---:|---|---:|
+| Low | 0/3 | 2/3 | — and 119.8 / 1274 | 59 / 61 |
+| Medium | 1/3 | 1/3 | 270.4 / 1155 and 92.1 / 1266 | 59 / 60 |
+| High | 0/3 | 1/3 | — and 240.3 / 1261 | 59 / 61 |
+
+Carbon used the original account. Only the final Carbon round had comparable per-call live token counters. Earlier trials included a batch. One invalid WebCodex response lacks timing and memory. These samples include failures, timeouts and changes to the adapter during testing. The later Neon series used a different account and time window after initial service errors. The data cannot isolate the effects of model, account load or effort. A separate default-routing smoke test passed in 141.4 seconds.
+
+Set `GEMINI_EDGE_METRICS=1` for stderr timing. Launch and ready are cumulative milliseconds since browser startup began. First measures send to first observed text, generation measures first text to last observed change or completion marker, and settle measures the stability check. CSV turn durations sum completed turns. For Neon High workspace, median wait to first text was 45.6 seconds and visible generation took 3.8 seconds. No prompt or response bodies are logged by the timing code.
 
 ## First sign-in
 
@@ -78,7 +112,7 @@ claude mcp add --scope user --transport stdio gemini_edge -- $node $server
 codex mcp add gemini_edge -- $node $server
 ```
 
-For other local MCP clients, run `node scripts/gemini-edge-mcp.mjs --config` and merge only the generated entry into the client's server list. Allow 160 seconds per call if the client supports a timeout setting. The JSON is also suitable for clients using the Claude Desktop mcpServers format. This project uses installed Windows Edge. Harness portability assumes the same machine and signed-in dedicated profile.
+For other local MCP clients, run `node scripts/gemini-edge-mcp.mjs --config` and merge only the generated entry into the client's server list. Allow 315 seconds per call if the client supports a timeout setting. The JSON is also suitable for clients using the Claude Desktop mcpServers format. This project uses installed Windows Edge. Harness portability assumes the same machine and signed-in dedicated profile.
 
 Ask the host to call `gemini_run` once with a self-contained prompt. If the host only runs commands, pipe UTF-8 plain text to one Node process. Only the answer goes to stdout. Errors go to stderr with a nonzero exit.
 
@@ -140,7 +174,7 @@ Repeat `--task` up to five times for sequential tasks. The runner uses an epheme
 
 For initial sign-in or an expired login only, run `node scripts/start-gemini-edge.mjs --headful`, sign in to Google and close that dedicated browser. The launcher uses a Git-ignored profile under the repository. Never upload, back up with your source, or share that directory. To isolate it from the project set GEMINI_EDGE_PROFILE to a separate private directory in both environments before signing in. Keep the local debugging interface private.
 
-To register on another computer run `codex mcp add gemini_edge -- node <absolute-path-to-gemini-edge-mcp.mjs>` and set `tool_timeout_sec = 160` under `[mcp_servers.gemini_edge]`. The default deadline is 120 seconds per task, maximum 300. For longer generations set the host timeout to 315 seconds and request timeout_ms up to 300000. The prompt limit is 20,000 UTF-16 units. The default answer cap is 2,000 and maximum is 20,000. A timeout after submission can consume Gemini usage.
+To register on another computer run `codex mcp add gemini_edge -- node <absolute-path-to-gemini-edge-mcp.mjs>` and set `tool_timeout_sec = 315` under `[mcp_servers.gemini_edge]`. The default and maximum deadline is 300 seconds. For longer generations set the host timeout to 315 seconds and request timeout_ms up to 300000. The prompt limit is 20,000 UTF-16 units. The default answer cap is 2,000 and maximum is 20,000. A timeout after submission can consume Gemini usage.
 
 ## Privacy boundary
 

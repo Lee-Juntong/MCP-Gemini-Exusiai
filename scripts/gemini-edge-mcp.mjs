@@ -4,14 +4,14 @@
 import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
-import { startEdge } from './start-gemini-edge.mjs';
+import { startEdge, profileFor } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { truncate } from './gemini-output.mjs';
 export { truncate };
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_TIMEOUT_MS = 300_000;
 const MAX_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_OUTPUT_CHARS = 2_000;
 const MAX_OUTPUT_CHARS = 20_000;
@@ -49,7 +49,7 @@ function printMetrics() {
 
 const TOOL = {
   name: 'gemini_run',
-  description: 'Questions, reviews and standalone snippets. Sends prompt only to Google. Prefer gemini_workspace for bounded code edits when available. Never paste rejected files or secrets.',
+  description: 'Keep short questions and small edits local. Delegate substantial reviews or analysis to Gemini Chat. Prefer gemini_workspace for larger bounded edits. Never paste rejected files or secrets.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -70,8 +70,8 @@ export function clampNumber(value, fallback, min, max) {
   return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
 }
 
-async function launch(signal) {
-  const child = startEdge({ managed: true });
+async function launch(signal, profile) {
+  const child = startEdge({ managed: true, profile });
   const exit = once(child, 'exit').catch(() => {});
   let browser;
   const stop = async () => {
@@ -190,7 +190,7 @@ class CdpPage {
 async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode, selection }) {
   const deadline = Date.now() + timeoutMs;
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
-  const edge = await launch(signal);
+  const edge = await launch(signal, profileFor(selection.account));
   log('launched');
   let page;
   const abort = () => page?.close();
@@ -226,6 +226,7 @@ async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode, s
     signal.throwIfAborted();
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
+    if (METRICS_ENABLED) console.error('turn_ms', JSON.stringify(result.timing));
     return truncate(result.text, maxOutputChars);
   } finally {
     signal.removeEventListener('abort', abort);
@@ -280,7 +281,7 @@ async function handle(message) {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      ...(root && { instructions: 'Prefer gemini_workspace for bounded coding tasks on approved files. Send paths and task only. Use gemini_run for questions and snippets. Keep unsupported edits local.' +
+      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. Default to Neon High Chat. Keep unsupported edits local.' +
         (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });

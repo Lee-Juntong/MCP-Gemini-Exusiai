@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 const args = new Set(process.argv.slice(2));
 if (import.meta.main && args.has('--help')) {
   process.stderr.write(
-    'Usage: node scripts/start-gemini-edge.mjs [--headful] [--port 9333] [--user-data-dir PATH] [--url URL]\n',
+    'Usage: node scripts/start-gemini-edge.mjs [--headful] [--account primary|secondary] [--port 9333] [--user-data-dir PATH] [--url URL]\n',
   );
   process.exit(0);
 }
@@ -15,6 +15,14 @@ const valueOf = name => {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] : undefined;
 };
+
+export function profileFor(account) {
+  if (account === 'primary') return process.env.GEMINI_EDGE_PROFILE;
+  if (account !== 'secondary') throw new Error('Unknown account.');
+  const secondary = process.env.GEMINI_SECONDARY_PROFILE;
+  if (!secondary || !path.isAbsolute(secondary)) throw new Error('Configure GEMINI_SECONDARY_PROFILE first.');
+  return secondary;
+}
 
 function findEdge() {
   const candidates = [
@@ -47,7 +55,7 @@ export function startEdge({ headless = true, port = 0, profile, url, managed = f
 if (import.meta.main) {
   const port = Number(valueOf('--port') || process.env.GEMINI_EDGE_CDP_PORT || 9333);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid port.');
-  const child = startEdge({ port, profile: valueOf('--user-data-dir'), headless: !args.has('--headful'), url: valueOf('--url') });
+  const child = startEdge({ port, profile: valueOf('--user-data-dir') || profileFor(valueOf('--account') || 'primary'), headless: !args.has('--headful'), url: valueOf('--url') });
   child.once('error', error => { console.error(error.message); process.exitCode = 1; });
   child.once('exit', code => { process.exitCode = code ?? 1; });
 }

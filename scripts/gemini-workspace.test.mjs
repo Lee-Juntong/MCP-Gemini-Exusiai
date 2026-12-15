@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { workspace } from './gemini-workspace.mjs';
 
-const block = (id, text) => '<<<FILE ' + id + '>>>\n' + text + '\n<<<END>>>';
+const block = (id, text) => '<<<EDIT ' + id + ' 1 1>>>\n' + text + '\n<<<END>>>';
 const edits = block(0, '// first\\n') + '\n' + block(1, 'second');
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'));
@@ -106,4 +106,16 @@ test('opt-in local tests check proposed files before writes', async t => {
   await assert.rejects(run(args, () => block(0, 'module.exports = 1')), /Tests failed/);
   assert.equal(read()[0], 'old\r\n');
   assert.match(await run(args, () => block(0, 'module.exports = 42')), /tests 1\/1/);
+});
+
+test('line edits use original line numbers and preserve untouched lines', async t => {
+  const { run, read, b } = fixture(t);
+  fs.writeFileSync(b, 'one\ntwo\nthree\nfour');
+  const answer = '<<<EDIT 1 1 2>>>\nfirst\n<<<END>>>\n<<<EDIT 1 4 4>>>\nlast\n<<<END>>>\n<<<EDIT 1 APPEND>>>\nextra\n<<<END>>>';
+  await run({apply:true}, () => answer);
+  assert.equal(read()[1], 'first\nthree\nlast\nextra');
+  for (const bad of ['1 2','3 5','APPEND']) {
+    await assert.rejects(run({apply:true}, () => answer + '\n<<<EDIT 1 ' + bad + '>>>\nx\n<<<END>>>'));
+    assert.equal(read()[1], 'first\nthree\nlast\nextra');
+  }
 });
