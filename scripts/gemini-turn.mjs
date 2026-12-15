@@ -42,16 +42,22 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     return { error: 'Private mode unconfirmed. Nothing sent.' };
   }
   const modelPicker = () => document.querySelector('bard-mode-switcher button');
-  const modelMatches = () => !selection.model ||
-    modelPicker()?.ariaLabel?.toLowerCase().split(/\s+/).includes(selection.model);
-  for (let i = 0; selection.model && !modelPicker()?.ariaLabel && i < 30; i++) await wait(150);
+  let model = selection.model;
+  const modelMatches = () => !model ||
+    modelPicker()?.ariaLabel?.toLowerCase().split(/\s+/).includes(model);
+  for (let i = 0; model && !modelPicker()?.ariaLabel && i < 30; i++) await wait(150);
   if (!modelMatches()) {
     modelPicker()?.click();
     for (let i = 0; !document.querySelector('[role=menu] gem-menu-item[aria-checked]') && i < 20; i++) await wait(150);
-    const choice = [...document.querySelectorAll('[role=menu] gem-menu-item[aria-checked]')]
-      .find(el => el.innerText.trim().toLowerCase().endsWith(' ' + selection.model));
-    if (!choice || choice.getAttribute('aria-disabled') === 'true') return { error: 'Model unavailable. Nothing sent.' };
-    choice.click();
+    const available = name => [...document.querySelectorAll('[role=menu] gem-menu-item[aria-checked]')]
+      .find(el => el.getClientRects().length && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        el.innerText.trim().toLowerCase().split(/\s+/).at(-1) === name);
+    // Keep the same profile, mode and effort. Never retry a submitted prompt.
+    if (model === 'carbon' && !available('carbon') && available('neon')) model = 'neon';
+    const choice = available(model);
+    if (!choice) return { error: 'Model unavailable. Nothing sent.' };
+    if (modelMatches()) modelPicker().click();
+    else choice.click();
     for (let i = 0; !modelMatches() && i < 20; i++) await wait(150);
     if (!modelMatches()) return { error: 'Model unconfirmed. Nothing sent.' };
   }
@@ -161,7 +167,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       }
       if (canResume || incomplete) return { error: 'Incomplete answer. No edits applied.' };
       return { text: text.slice(0, limit + 1), timing: {
-        continuations: Number(!!continuation),
+        model, continuations: Number(!!continuation),
         first: first - submitted, generation: stableSince - first, settle: Date.now() - stableSince,
       } };
     }

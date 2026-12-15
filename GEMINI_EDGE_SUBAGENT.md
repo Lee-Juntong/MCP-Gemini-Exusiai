@@ -60,7 +60,8 @@ Keep short questions and small edits local. This is guidance for the host. An ex
 
 - Delegated requests default to Neon High in a temporary Chat. Set `effort` to `low`, `medium` or `high`. Automatic effort also means High.
 - Automatic model selection uses Carbon High for more than two files or more than 4,000 prompt characters. Override with `model` set to `neon` or `carbon`.
-- `mode` defaults to automatic Chat. Explicit `task` requires Carbon and a confirmed private Task control. Omit effort for Task. Neither benchmark profile exposed private Task in the tested composer. There is no fallback to a saved chat.
+- `mode` defaults to Chat. Explicit `task` prefers Carbon and requires a confirmed private Task control. Omit effort for Task. Neither benchmark profile exposed private Task in the tested composer. There is no fallback to a saved chat.
+- If the picker omits Carbon or shows it disabled, the bridge selects Neon on the same account before sending. This also applies to explicit Carbon requests. If the model cannot be confirmed the request stops. A service error after submission never triggers another model or account.
 - If Chat offers Continue generating or a structured edit ends mid-block, allow one continuation within the same deadline. For incomplete edits request the complete patch again and discard the partial reply. Never retry a service error or switch accounts automatically on failure.
 
 Use a separate profile for the second account. Set `GEMINI_SECONDARY_PROFILE` in the MCP server environment as well as during sign-in. Close the sign-in window before running tasks.
@@ -70,7 +71,16 @@ $env:GEMINI_SECONDARY_PROFILE = Join-Path $env:LOCALAPPDATA 'GeminiEdgeMCP/neon'
 node scripts/start-gemini-edge.mjs --headful --account secondary
 ```
 
-With this setting Neon uses the secondary profile and Carbon uses the primary. Otherwise both use the primary. Supply `account` as `primary` or `secondary` to override. Only the host configures profile paths. Keep browser data outside shared folders.
+All requests default to the primary profile, even when a secondary profile is registered. Only the host configures profile paths. Keep browser data outside shared folders.
+
+For optional routing, set any of the following in the MCP server environment to `primary` or `secondary`. The first matching rule wins.
+
+1. An explicit `account` argument on the call.
+2. `GEMINI_TASK_ACCOUNT` for Task mode.
+3. `GEMINI_NEON_ACCOUNT` or `GEMINI_CARBON_ACCOUNT` for the initially requested model.
+4. `GEMINI_DEFAULT_ACCOUNT` for all other calls.
+
+For example, set `GEMINI_NEON_ACCOUNT=secondary` to route Neon requests to a registered second profile. Carbon requests that fall back to Neon stay on their original profile. Restart the MCP connection after changing settings.
 
 ## Effort trials on December 15, 2026
 
