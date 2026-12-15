@@ -124,6 +124,10 @@ export function executeMetaTool(name: string, args: Record<string, unknown>, too
 }
 
 const EDIT_LIKE_TOOL_RE = /(?:^|[._-])(?:edit|write|patch|replace|create|modify|update|apply)(?:[._-]|$|file|patch)/i;
+const NATIVE_SEARCH_TOOL_RE = /^(?:google|bing|duckduckgo|web|native|builtin|search|ai)[.:](?:search|web_search|search_web)$/i;
+
+export const isNativeHostSearchToolName = (toolName: string): boolean =>
+  typeof toolName === 'string' && NATIVE_SEARCH_TOOL_RE.test(toolName);
 
 const getActiveTools = (
   availableTools: MetaToolRecord[],
@@ -134,12 +138,6 @@ const getActiveTools = (
   return shouldFilter ? availableTools.filter(t => enabledTools.has(t.name)) : availableTools;
 };
 
-/**
- * Local pre-flight guard for hallucinated/unknown tool names.
- * Returns null when the tool is known, virtual (`browser_*`), a meta-tool, or when the
- * available tool catalog is not populated yet. Otherwise returns a concise self-healing
- * error message that keeps auto-execute/auto-submit loops moving without hitting the proxy.
- */
 export function buildUnknownToolError(
   toolName: string,
   availableTools: MetaToolRecord[],
@@ -150,8 +148,15 @@ export function buildUnknownToolError(
   if (!availableTools || availableTools.length === 0) return null;
   if (availableTools.some(t => t.name === toolName)) return null;
 
-  const activeTools = getActiveTools(availableTools, enabledTools, isLoadingEnablement);
-  const pool = activeTools.length > 0 ? activeTools : availableTools;
+  if (enabledTools instanceof Set) {
+    if (isLoadingEnablement && enabledTools.size === 0) return null;
+    if (enabledTools.size === 0) return null;
+  }
+
+  const pool = enabledTools instanceof Set
+    ? availableTools.filter(t => enabledTools.has(t.name))
+    : availableTools;
+  if (pool.length === 0) return null;
 
   const dotIdx = toolName.indexOf('.');
   const dunderIdx = toolName.lastIndexOf('__');
@@ -163,6 +168,14 @@ export function buildUnknownToolError(
   const listedNames = candidatePool.slice(0, maxListed).map(t => t.name);
   const moreCount = candidatePool.length - listedNames.length;
   const moreSuffix = moreCount > 0 ? ` (+${moreCount} more via ${TOOL_LOOKUP})` : '';
+
+  if (NATIVE_SEARCH_TOOL_RE.test(toolName)) {
+    return (
+      `Unknown MCP tool "${toolName}": this is a native/host web-search capability, not an MCP tool in this extension. ` +
+      `Do NOT wrap or retry it as a JSONL/MCP tool call; use the page's native search directly if available, or continue answering from existing information. ` +
+      `Enabled MCP tools: ${listedNames.join(', ')}${moreSuffix}.`
+    );
+  }
 
   let editHint = '';
   if (EDIT_LIKE_TOOL_RE.test(toolName)) {
@@ -181,7 +194,8 @@ export function buildUnknownToolError(
     `Do NOT stop or ask the user to refresh tools/list; the tool list is already live.` +
     `${editHint} ` +
     `Available tools: ${listedNames.join(', ')}${moreSuffix}. ` +
-    `Retry immediately with a valid tool name (or call ${TOOL_LOOKUP} / ${GET_TOOL_SCHEMA}).`
+    `Only call one of the enabled tools above if it directly fulfills the task; otherwise answer using existing information or native page capabilities. ` +
+    `Use ${TOOL_LOOKUP} / ${GET_TOOL_SCHEMA} only if you need to inspect available MCP tools.`
   );
 }
 

@@ -118,7 +118,6 @@ export const useMcpCommunication = () => {
         logMessage(`[useMcpCommunication] Filtered out ${updated.length - validatedTools.length} invalid tools`);
       }
 
-      toolActions.setAvailableTools(validatedTools);
       logMessage(`[useMcpCommunication] Successfully refreshed ${validatedTools.length} tools`);
 
       return validatedTools;

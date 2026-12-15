@@ -6,12 +6,24 @@ import { checkAndDisplayFunctionHistory, createHistoryPanel, updateHistoryPanel 
 import { extractJSONParameters, stripLanguageTags, extractCleanContent } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { bindI18nDomSync, clearI18nText, setI18nAttr, setI18nText, t, type McpToolErrorMeta } from '@extension/shared';
-import { isLocalMetaTool } from '../utils/metaToolNames';
+import { getKnownAdvertisedToolNames, isLocalMetaTool } from '../utils/metaToolNames';
+import {
+  captureUnknownRecoveryProgress,
+  classifyToolCallEligibility,
+  clearUnknownAutoInvocation,
+  isUnknownCatalogReady,
+  recordUnknownRecoveryAuthority,
+  releaseUnknownRecoveryRound,
+  takeUnknownAutoInvocation,
+  type UnknownCatalogState,
+  type UnknownRecoveryHost,
+} from '../recovery/unknownToolPolicy';
 import { noteGeminiRecoveryProgress } from '../recovery/geminiRecoveryBudget';
 import { recordGeminiRecoveryFailure } from '../recovery/geminiRecoveryAuthority';
 import {
   claimAistudioAutomaticInvocation,
   createAistudioInvocationId,
+  getAistudioPlaygroundTurnSessionId,
   getAistudioProvenance,
   isAistudioAutomaticActionEnabled,
   isAistudioDeliveryAuthorized,
@@ -23,11 +35,12 @@ import {
 import {
   canGeminiAutoExecute,
   claimGeminiManualInvocation,
+  getGeminiSessionGeneration,
   getGeminiTurnIdentity,
   isGeminiAutomaticInvocationActive,
   isGeminiHost,
 } from '../provenance/geminiTurnGate';
-import { canAistudioAppsAutoExecute, isAistudioAppsHost } from '../provenance/aistudioAppsTurnGate';
+import { canAistudioAppsAutoExecute, getAistudioAppsTurnSessionId, isAistudioAppsHost } from '../provenance/aistudioAppsTurnGate';
 import { getCurrentConversationSessionId, isSameConversationContext } from '../provenance/conversationRoute';
 
 // Add type declarations for the global adapter and mcpClient access
@@ -224,7 +237,7 @@ const createOptimizedElement = (
  * @param blockDiv Function block div container
  * @param rawContent Raw XML content to display when toggled
  */
-export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): void => {
+export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string, preserveRaw: boolean = false): void => {
   // Check for existing toggle to avoid duplicates
   if (blockDiv.querySelector('.raw-toggle')) {
     return;
@@ -233,7 +246,9 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
   // Get the original pre element that contains the function call
   const blockId = blockDiv.getAttribute('data-block-id');
 
-  if (blockId) {
+  if (preserveRaw) {
+    rawContent = rawContent.trim();
+  } else if (blockId) {
     // Try to find the original element with the complete XML
     const originalPre = document.querySelector(`div[data-block-id="${blockId}"]`);
     if (originalPre) {
@@ -437,275 +452,426 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     if (geminiAutoInvocationId) {
       executeButton.removeAttribute('data-mcp-gemini-invocation-id');
     }
-    // A programmatic click is the renderer's automatic path and must pass every live gate.
-    // A trusted click is the user's explicit action: it may run historical cards, but its result
-    // still carries no provenance so automation cannot insert/submit it into a stale context.
+    const appsAutoClick = isAistudioAppsHost()
+      ? executeButton.getAttribute('data-mcp-apps-auto') === '1'
+      : false;
+    if (appsAutoClick) {
+      executeButton.removeAttribute('data-mcp-apps-auto');
+    }
     const isAutomaticClick = isGeminiHost()
       ? Boolean(geminiAutoInvocationId)
-      : event
-        ? event.isTrusted === false
-        : false;
-    if (!isAutomaticClick && fnBlock) {
-      fnBlock.setAttribute('data-mcp-manual-executed', '1');
-      const manualBlockId = fnBlock.getAttribute('data-block-id');
-      const geminiLogicalKey = isGeminiHost() ? claimGeminiManualInvocation(fnBlock, callId) : null;
-      if (manualBlockId || geminiLogicalKey) {
-        document.dispatchEvent(
-          new CustomEvent('mcp:cancel-auto-execute', { detail: { blockId: manualBlockId, geminiLogicalKey } }),
-        );
-      }
-    }
-    if (isAutomaticClick && fnBlock?.getAttribute('data-mcp-manual-executed') === '1') {
-      logger.debug(`Blocked automatic execute click for manually executed call ${functionName}`);
-      return;
-    }
-    if (isGeminiHost() && isAutomaticClick) {
-      const currentTurn = getGeminiTurnIdentity(fnBlock);
-      if (!currentTurn || !isGeminiAutomaticInvocationActive(currentTurn, callId, geminiAutoInvocationId)) {
-        logger.debug(`Blocked stale automatic execute click for Gemini call ${functionName}`);
-        return;
-      }
-    }
-    if (isAistudioHost() && isAutomaticClick) {
-      if (
-        !provenance ||
-        !isAistudioProvenanceCurrent(provenance) ||
-        !isAistudioAutomaticActionEnabled(functionName)
-      ) {
-        logger.debug(`Blocked automatic execute click for non-current AI Studio call ${functionName}`);
-        return;
-      }
-    }
+      : isAistudioAppsHost()
+        ? appsAutoClick
+        : event
+          ? event.isTrusted === false
+          : false;
+    const isTrustedManualClick = event?.isTrusted === true && !isAutomaticClick;
+    const unknownHost: UnknownRecoveryHost | null = isAistudioHost()
+      ? 'aistudio'
+      : isAistudioAppsHost()
+        ? 'aistudio-apps'
+        : isGeminiHost()
+          ? 'gemini'
+          : null;
 
-    // One stable invocation id per actual tool call. Automatic dispatch uses the reservation the
-    // scheduler already made for this logical call; a deliberate manual click always gets a new id
-    // so "Run again" remains a genuinely new invocation.
-    let invocationId: string | null = null;
-    if (isAistudioHost()) {
-      if (isAutomaticClick) {
-        invocationId = executeButton.getAttribute('data-mcp-invocation-id');
-        if (!invocationId) invocationId = claimAistudioAutomaticInvocation(provenance, callId);
-        if (!invocationId) {
-          logger.debug(`Blocked duplicate automatic dispatch for AI Studio call ${callId}`);
-          return;
-        }
-      } else {
-        invocationId = createAistudioInvocationId('manual');
-      }
-      const kind = isAutomaticClick ? 'automatic' : 'manual';
-      if (!registerAistudioInvocation(provenance, callId, invocationId, kind, fnBlock) && isAutomaticClick) {
-        logger.debug(`Blocked duplicate automatic invocation registration for AI Studio call ${callId}`);
-        return;
-      }
-    }
+    const autoUnknownInfo = isAutomaticClick && fnBlock ? takeUnknownAutoInvocation(fnBlock) : null;
+    let unknownHandedOff = false;
 
-    // Batch button state changes
-    executeButton.disabled = true;
-    buttonText.style.display = 'none';
-
-    const setStatus = (s: 'running' | 'success' | 'error') => {
-      if (!fnBlock) return;
-      fnBlock.classList.remove('exec-running', 'exec-success', 'exec-error');
-      fnBlock.classList.add(`exec-${s}`);
-    };
-    setStatus('running');
-    const t0 = performance.now();
-
-    // Add spinner efficiently
-    const spinner = createOptimizedElement('span', {
-      className: 'execute-spinner',
-      innerHTML: ICONS.SPINNER,
-      styles: {
-        display: 'inline-flex',
-        marginLeft: '8px',
-      },
-    });
-
-    executeButton.appendChild(spinner);
-
-    // Reset results panel state efficiently
-    resultsPanel.style.display = 'none';
-    resultsPanel.innerHTML = '';
-
-    // Function to reset button state
-    const resetButtonState = () => {
-      executeButton.disabled = false;
-      buttonText.style.display = '';
-
-      if (executeButton.contains(spinner)) {
-        executeButton.removeChild(spinner);
-        ElementPool.release(spinner);
-      }
+    const readLiveCatalog = () => {
+      const catalogState = typeof window !== 'undefined'
+        ? ((window as any).__mcpUnknownCatalogState as UnknownCatalogState | undefined)
+        : undefined;
+      const available = typeof window !== 'undefined'
+        ? ((window as any).__mcpAvailableToolNames as string[] | undefined)
+        : undefined;
+      const enabled = typeof window !== 'undefined'
+        ? ((window as any).__mcpToolEnablement as string[] | undefined)
+        : undefined;
+      const isMeta = isLocalMetaTool(functionName, getKnownAdvertisedToolNames(enabled));
+      return {
+        catalogState,
+        available,
+        enabled,
+        isMeta,
+        catalogReady: isUnknownCatalogReady(catalogState, available),
+      };
     };
 
     try {
-      // Use global mcpClient instead of mcpHandler
-      const mcpClient = (window as any).mcpClient;
-
-      if (!mcpClient) {
-        resetButtonState();
-        setStatus('error');
-        displayResult(resultsPanel, loadingIndicator, false, 'Error: mcpClient not found');
-        resultsPanel.style.display = 'block';
-        return;
-      }
-
-      // Check if mcpClient is ready
-      if (!mcpClient.isReady || !mcpClient.isReady()) {
-        resetButtonState();
-        setStatus('error');
-        displayResult(resultsPanel, loadingIndicator, false, 'Error: MCP client not ready');
-        resultsPanel.style.display = 'block';
-        return;
-      }
-
-      logger.debug(`Executing function ${functionName}, call_id: ${callId} with arguments:`, parameters);
-      const executionOriginHref = typeof window !== 'undefined' ? window.location.href : '';
-      const executionSessionId = getCurrentConversationSessionId();
-      const startedOnAistudioPlayground = isAistudioHost();
-      const isHistoricalCard =
-        (isGeminiHost() && !canGeminiAutoExecute(fnBlock)) ||
-        (isAistudioAppsHost() && !canAistudioAppsAutoExecute(fnBlock));
-      const hasNavigatedAway = (): boolean => {
-        if (typeof window === 'undefined') return false;
-        if (startedOnAistudioPlayground) {
-          if (!isAistudioHost()) return true;
-          if (provenance) {
-            return !isAistudioDeliveryAuthorized(provenance, invocationId, callId);
+      if (unknownHost && !isTrustedManualClick && !autoUnknownInfo) {
+        const live = readLiveCatalog();
+        if (Array.isArray(live.enabled)) {
+          const eligibility = classifyToolCallEligibility({
+            toolName: functionName,
+            availableToolNames: live.available,
+            enabledTools: live.enabled,
+            catalogReady: live.catalogReady,
+            autoExecute: (window as any).__mcpAutomationState?.autoExecute === true,
+            isMetaTool: live.isMeta,
+          });
+          if (eligibility !== 'meta' && eligibility !== 'known-enabled') {
+            logger.debug(`Blocked non-trusted click for ineligible tool (${eligibility}): ${functionName}`);
+            return;
           }
+        }
+      }
+
+      if (!isAutomaticClick && fnBlock) {
+        const leftover = takeUnknownAutoInvocation(fnBlock);
+        if (leftover) {
+          releaseUnknownRecoveryRound(leftover.chainKey, leftover.roundKey, leftover.holderId);
+        }
+        clearUnknownAutoInvocation(fnBlock);
+        fnBlock.setAttribute('data-mcp-manual-executed', '1');
+        const manualBlockId = fnBlock.getAttribute('data-block-id');
+        const geminiLogicalKey = isGeminiHost() ? claimGeminiManualInvocation(fnBlock, callId) : null;
+        if (manualBlockId || geminiLogicalKey) {
+          document.dispatchEvent(
+            new CustomEvent('mcp:cancel-auto-execute', { detail: { blockId: manualBlockId, geminiLogicalKey } }),
+          );
+        }
+      }
+      if (isAutomaticClick && fnBlock?.getAttribute('data-mcp-manual-executed') === '1') {
+        logger.debug(`Blocked automatic execute click for manually executed call ${functionName}`);
+        return;
+      }
+      if (isGeminiHost() && isAutomaticClick) {
+        const currentTurn = getGeminiTurnIdentity(fnBlock);
+        if (!currentTurn || !isGeminiAutomaticInvocationActive(currentTurn, callId, geminiAutoInvocationId)) {
+          logger.debug(`Blocked stale automatic execute click for Gemini call ${functionName}`);
+          return;
+        }
+      }
+      if (isAistudioAppsHost() && isAutomaticClick && !canAistudioAppsAutoExecute(fnBlock, autoUnknownInfo ? undefined : functionName)) {
+        logger.debug(`Blocked automatic execute click for non-current AI Studio Apps call ${functionName}`);
+        return;
+      }
+
+      if (isAistudioHost() && isAutomaticClick) {
+        if (!provenance || !isAistudioProvenanceCurrent(provenance)) {
+          logger.debug(`Blocked automatic execute click for non-current AI Studio call ${functionName}`);
+          return;
+        }
+        if (autoUnknownInfo) {
+          const live = readLiveCatalog();
+          const eligibility = classifyToolCallEligibility({
+            toolName: functionName,
+            availableToolNames: live.available,
+            enabledTools: live.enabled,
+            catalogReady: live.catalogReady,
+            autoExecute: (window as any).__mcpAutomationState?.autoExecute === true,
+            isMetaTool: live.isMeta,
+          });
+          if (!live.catalogState || live.catalogState.catalogRevision !== autoUnknownInfo.catalogRevision || eligibility !== 'unknown-recovery') {
+            logger.debug(`Blocked stale unknown-tool automatic click for AI Studio call ${functionName}`);
+            return;
+          }
+        } else if (!isAistudioAutomaticActionEnabled(functionName)) {
+          logger.debug(`Blocked automatic execute click for disabled AI Studio call ${functionName}`);
+          return;
+        }
+      }
+
+      let invocationId: string | null = null;
+      if (isAistudioHost()) {
+        if (isAutomaticClick) {
+          invocationId = executeButton.getAttribute('data-mcp-invocation-id');
+          if (!invocationId) invocationId = claimAistudioAutomaticInvocation(provenance, callId);
+          if (!invocationId) {
+            logger.debug(`Blocked duplicate automatic dispatch for AI Studio call ${callId}`);
+            return;
+          }
+        } else {
+          invocationId = createAistudioInvocationId('manual');
+        }
+        const kind = isAutomaticClick ? 'automatic' : 'manual';
+        if (!registerAistudioInvocation(provenance, callId, invocationId, kind, fnBlock) && isAutomaticClick) {
+          logger.debug(`Blocked duplicate automatic invocation registration for AI Studio call ${callId}`);
+          return;
+        }
+      }
+
+      executeButton.disabled = true;
+      buttonText.style.display = 'none';
+
+      const setStatus = (s: 'running' | 'success' | 'error') => {
+        if (!fnBlock) return;
+        fnBlock.classList.remove('exec-running', 'exec-success', 'exec-error');
+        fnBlock.classList.add(`exec-${s}`);
+      };
+      setStatus('running');
+      const t0 = performance.now();
+
+      const spinner = createOptimizedElement('span', {
+        className: 'execute-spinner',
+        innerHTML: ICONS.SPINNER,
+        styles: {
+          display: 'inline-flex',
+          marginLeft: '8px',
+        },
+      });
+
+      executeButton.appendChild(spinner);
+      resultsPanel.style.display = 'none';
+      resultsPanel.innerHTML = '';
+
+      const resetButtonState = () => {
+        executeButton.disabled = false;
+        buttonText.style.display = '';
+
+        if (executeButton.contains(spinner)) {
+          executeButton.removeChild(spinner);
+          ElementPool.release(spinner);
+        }
+      };
+
+      try {
+        const mcpClient = (window as any).mcpClient;
+
+        if (!mcpClient) {
+          resetButtonState();
+          setStatus('error');
+          displayResult(resultsPanel, loadingIndicator, false, 'Error: mcpClient not found');
+          resultsPanel.style.display = 'block';
+          return;
+        }
+
+        if (!mcpClient.isReady || !mcpClient.isReady()) {
+          resetButtonState();
+          setStatus('error');
+          displayResult(resultsPanel, loadingIndicator, false, 'Error: MCP client not ready');
+          resultsPanel.style.display = 'block';
+          return;
+        }
+
+        logger.debug(`Executing function ${functionName}, call_id: ${callId} with arguments:`, parameters);
+        const executionOriginHref = typeof window !== 'undefined' ? window.location.href : '';
+        const executionSessionId = getCurrentConversationSessionId();
+        const startedOnAistudioPlayground = isAistudioHost();
+        const isHistoricalCard =
+          (isGeminiHost() && !canGeminiAutoExecute(fnBlock)) ||
+          (isAistudioAppsHost() && !canAistudioAppsAutoExecute(fnBlock)) ||
+          (isAistudioHost() && !provenance);
+        const hasNavigatedAway = (): boolean => {
+          if (typeof window === 'undefined') return false;
+          if (startedOnAistudioPlayground) {
+            if (!isAistudioHost()) return true;
+            if (provenance) {
+              return !isAistudioDeliveryAuthorized(provenance, invocationId, callId);
+            }
+            return (
+              Boolean(executionOriginHref) &&
+              !isSameConversationContext(executionOriginHref, window.location.href, executionSessionId)
+            );
+          }
+          if (isAistudioHost()) return true;
           return (
             Boolean(executionOriginHref) &&
             !isSameConversationContext(executionOriginHref, window.location.href, executionSessionId)
           );
-        }
-        if (isAistudioHost()) return true;
-        return (
-          Boolean(executionOriginHref) &&
-          !isSameConversationContext(executionOriginHref, window.location.href, executionSessionId)
-        );
-      };
-
-      // Show results panel and loading indicator
-      resultsPanel.style.display = 'block';
-      resultsPanel.innerHTML = '';
-      loadingIndicator.style.display = '';
-      resultsPanel.appendChild(loadingIndicator);
-
-      // Call tool using the new mcpClient async API
-      try {
-        const result = await mcpClient.callTool(functionName, parameters);
-
-        resetButtonState();
-        setStatus('success');
-        const navigatedAway = hasNavigatedAway();
-        if (
-          !navigatedAway &&
-          isGeminiHost() &&
-          result?.isError !== true &&
-          !isLocalMetaTool(functionName)
-        ) {
-          noteGeminiRecoveryProgress(executionSessionId);
-        }
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, {
-          provenance,
-          invocationId,
-          skipAutoDelivery: isHistoricalCard || navigatedAway,
-          originHref: executionOriginHref,
-          turnSessionId: executionSessionId,
-        });
-
-        if (navigatedAway) {
-          return;
-        }
-
-        // Store execution and update history efficiently
-        const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature);
-        const historyPanel = (blockDiv.querySelector('.function-history-panel') ||
-          createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
-
-        // Update history panel with mcpClient reference
-        updateHistoryPanel(historyPanel, executionData, mcpClient);
-
-      } catch (toolError: any) {
-        resetButtonState();
-
-        const errorMessage = formatToolCallError(toolError, functionName, performance.now() - t0);
-        const toolErrorMeta = (toolError as { toolErrorMeta?: McpToolErrorMeta })?.toolErrorMeta;
-
-        const isContextInvalid = isExtensionContextInvalidError(errorMessage);
-        const navigatedAway = hasNavigatedAway();
-
-        setStatus('error');
-        displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0, {
-          provenance,
-          invocationId,
-          skipAutoDelivery: isHistoricalCard || isContextInvalid || navigatedAway,
-          originHref: executionOriginHref,
-          turnSessionId: executionSessionId,
-        });
-
-        // Invalidated extension contexts or abandoned conversations should display locally
-        // without persisting history or dispatching auto-submit events into another chat.
-        if (isContextInvalid || navigatedAway) {
-          return;
-        }
-
-        // Persist failed callTool attempts that report ERROR back to the model so page reloads
-        // cannot treat them as unexecuted history and replay them automatically.
-        try {
-          storeExecutedFunction(functionName, callId, parameters, contentSignature);
-        } catch {
-          // Storage quota/errors should never block returning ERROR to the model.
-        }
-
-        if (isHistoricalCard) {
-          return;
-        }
-
-        // Return the failure to the model too, as its own tool-result chip, so a
-        // partially-failing multi-call batch still reports every call's outcome.
-        // (Pre-flight failures above — no mcpClient / not ready — deliberately do not.)
-        const eventDetail = {
-          result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
-          callId,
-          functionName,
-          skipAutoInsertCheck: false,
-          provenance,
-          invocationId,
-          originHref: executionOriginHref,
-          turnSessionId: executionSessionId,
         };
-        if (toolErrorMeta) {
-          recordGeminiRecoveryFailure(eventDetail, {
-            meta: toolErrorMeta,
-            anchor: (fnBlock ?? blockDiv) as HTMLElement,
-            errorMarker: (errorMessage.split('\n').find(line => line.trim()) || 'ERROR:').trim().slice(0, 80),
-            userQueryCountAtFailure:
-              typeof document !== 'undefined' ? document.querySelectorAll('user-query').length : 0,
+
+        resultsPanel.style.display = 'block';
+        resultsPanel.innerHTML = '';
+        loadingIndicator.style.display = '';
+        resultsPanel.appendChild(loadingIndicator);
+
+        let localUnknownMode: 'auto' | 'manual' | null = null;
+        let localUnknownRevision = 0;
+        if (autoUnknownInfo && unknownHost) {
+          const live = readLiveCatalog();
+          const eligibility = classifyToolCallEligibility({
+            toolName: functionName,
+            availableToolNames: live.available,
+            enabledTools: live.enabled,
+            catalogReady: live.catalogReady,
+            autoExecute: (window as any).__mcpAutomationState?.autoExecute === true,
+            isMetaTool: live.isMeta,
+          });
+          if (!live.catalogState || live.catalogState.catalogRevision !== autoUnknownInfo.catalogRevision || eligibility !== 'unknown-recovery') {
+            resetButtonState();
+            fnBlock?.classList.remove('exec-running');
+            resultsPanel.style.display = 'none';
+            resultsPanel.innerHTML = '';
+            return;
+          }
+          localUnknownMode = 'auto';
+          localUnknownRevision = autoUnknownInfo.catalogRevision;
+        } else if (isTrustedManualClick && unknownHost && !isHistoricalCard) {
+          const live = readLiveCatalog();
+          const eligibility = classifyToolCallEligibility({
+            toolName: functionName,
+            availableToolNames: live.available,
+            enabledTools: live.enabled,
+            catalogReady: live.catalogReady,
+            autoExecute: true,
+            isMetaTool: live.isMeta,
+          });
+          if (eligibility === 'unknown-recovery' && live.catalogState) {
+            localUnknownMode = 'manual';
+            localUnknownRevision = live.catalogState.catalogRevision;
+          }
+        }
+
+        const isMetaCall = isLocalMetaTool(functionName);
+        const budgetChainKey =
+          unknownHost === 'aistudio'
+            ? `aistudio:${getAistudioPlaygroundTurnSessionId()}`
+            : unknownHost === 'aistudio-apps'
+              ? `apps:${getAistudioAppsTurnSessionId()}`
+              : unknownHost === 'gemini'
+                ? `gemini:${getGeminiSessionGeneration()}`
+                : null;
+        const reportUnknownProgress =
+          !localUnknownMode && !isMetaCall && budgetChainKey
+            ? captureUnknownRecoveryProgress(budgetChainKey)
+            : null;
+
+        try {
+          if (localUnknownMode && unknownHost) {
+            const localError =
+              typeof mcpClient.createLocalUnknownToolError === 'function'
+                ? mcpClient.createLocalUnknownToolError(functionName)
+                : null;
+            if (!localError) {
+              resetButtonState();
+              fnBlock?.classList.remove('exec-running');
+              resultsPanel.style.display = 'none';
+              resultsPanel.innerHTML = '';
+              return;
+            }
+            throw localError;
+          }
+
+          const result = await mcpClient.callTool(functionName, parameters);
+
+          resetButtonState();
+          setStatus('success');
+          const navigatedAway = hasNavigatedAway();
+          if (!navigatedAway && result?.isError !== true && !isMetaCall) {
+            if (isGeminiHost()) {
+              noteGeminiRecoveryProgress(executionSessionId);
+            }
+            reportUnknownProgress?.();
+          }
+          displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, {
+            provenance,
+            invocationId,
+            skipAutoDelivery: isHistoricalCard || navigatedAway,
+            originHref: executionOriginHref,
+            turnSessionId: executionSessionId,
+          });
+
+          if (navigatedAway) {
+            return;
+          }
+
+          const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature);
+          const historyPanel = (blockDiv.querySelector('.function-history-panel') ||
+            createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
+
+          updateHistoryPanel(historyPanel, executionData, mcpClient);
+
+        } catch (toolError: any) {
+          resetButtonState();
+
+          const errorMessage = formatToolCallError(toolError, functionName, performance.now() - t0);
+          const toolErrorMeta = (toolError as { toolErrorMeta?: McpToolErrorMeta })?.toolErrorMeta;
+
+          const isContextInvalid = isExtensionContextInvalidError(errorMessage);
+          const navigatedAway = hasNavigatedAway();
+
+          setStatus('error');
+          displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0, {
+            provenance,
+            invocationId,
+            skipAutoDelivery: isHistoricalCard || isContextInvalid || navigatedAway,
+            originHref: executionOriginHref,
+            turnSessionId: executionSessionId,
+          });
+
+          if (isContextInvalid || navigatedAway) {
+            return;
+          }
+
+          try {
+            storeExecutedFunction(functionName, callId, parameters, contentSignature);
+          } catch {
+            // Storage quota/errors should never block returning ERROR to the model.
+          }
+
+          if (isHistoricalCard) {
+            return;
+          }
+
+          const resultText = `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`;
+          const eventDetail = {
+            result: resultText,
+            callId,
+            functionName,
+            skipAutoInsertCheck: false,
+            provenance,
+            invocationId,
+            originHref: executionOriginHref,
+            turnSessionId: executionSessionId,
+          };
+          if (localUnknownMode && unknownHost) {
+            recordUnknownRecoveryAuthority(eventDetail, {
+              mode: localUnknownMode,
+              host: unknownHost,
+              toolName: functionName,
+              callId,
+              invocationId,
+              catalogRevision: localUnknownRevision,
+              resultText,
+              ...(localUnknownMode === 'auto' && autoUnknownInfo
+                ? {
+                    chainKey: autoUnknownInfo.chainKey,
+                    roundKey: autoUnknownInfo.roundKey,
+                    holderId: autoUnknownInfo.holderId,
+                  }
+                : {}),
+            });
+          }
+          if (toolErrorMeta) {
+            recordGeminiRecoveryFailure(eventDetail, {
+              meta: toolErrorMeta,
+              anchor: (fnBlock ?? blockDiv) as HTMLElement,
+              errorMarker: (errorMessage.split('\n').find(line => line.trim()) || 'ERROR:').trim().slice(0, 80),
+              userQueryCountAtFailure:
+                typeof document !== 'undefined' ? document.querySelectorAll('user-query').length : 0,
+            });
+          }
+          if (localUnknownMode === 'auto') {
+            unknownHandedOff = true;
+          }
+          scheduleWork(() => {
+            document.dispatchEvent(
+              new CustomEvent('mcp:tool-execution-complete', { detail: eventDetail }),
+            );
           });
         }
-        scheduleWork(() => {
-          document.dispatchEvent(
-            new CustomEvent('mcp:tool-execution-complete', { detail: eventDetail }),
-          );
-        });
+
+      } catch (error: any) {
+        resetButtonState();
+        resultsPanel.style.display = 'block';
+
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        logger.error('Execute button error:', error);
+
+        setStatus('error');
+        displayResult(
+          resultsPanel,
+          loadingIndicator,
+          false,
+          `Unexpected error: ${errorMessage}`,
+          performance.now() - t0,
+        );
       }
-
-    } catch (error: any) {
-      resetButtonState();
-      resultsPanel.style.display = 'block';
-
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logger.error('Execute button error:', error);
-
-      setStatus('error');
-      displayResult(
-        resultsPanel,
-        loadingIndicator,
-        false,
-        `Unexpected error: ${errorMessage}`,
-        performance.now() - t0,
-      );
+    } finally {
+      if (autoUnknownInfo && !unknownHandedOff) {
+        releaseUnknownRecoveryRound(autoUnknownInfo.chainKey, autoUnknownInfo.roundKey, autoUnknownInfo.holderId);
+      }
     }
   };
 

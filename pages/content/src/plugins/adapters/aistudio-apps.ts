@@ -318,7 +318,7 @@ export const submitAistudioAppsInput = (
     if (hasAistudioAppsStopControl(scope)) return 'waiting';
     const button = findAistudioAppsSendButton(scope);
     if (button && isAistudioAppsSendButtonEnabled(button)) {
-      notifyAistudioAppsSubmission();
+      notifyAistudioAppsSubmission('adapter');
       button.click();
       return 'clicked';
     }
@@ -363,7 +363,7 @@ export const submitAistudioAppsInput = (
           resolve(false);
           return;
         }
-        notifyAistudioAppsSubmission();
+        notifyAistudioAppsSubmission('adapter');
         input.focus();
         const isMac =
           typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');

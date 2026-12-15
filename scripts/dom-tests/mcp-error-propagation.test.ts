@@ -354,6 +354,92 @@ async function main(): Promise<void> {
     }
   });
 
+  await runTest('stale getAvailableTools response never flips catalogListVerified back to true or overwrites newer catalog', async () => {
+    const { contextBridge } = await import('@src/core/context-bridge');
+    const origSend = (contextBridge as any).sendMessage.bind(contextBridge);
+    const pending: Array<{ resolve: (v: any) => void; reject: (err: Error) => void }> = [];
+    (contextBridge as any).sendMessage = (target: string, type: string, payload?: any, options?: any) => {
+      if (type === 'mcp:get-tools') {
+        return new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+        });
+      }
+      if (type === 'mcp:get-connection-status') {
+        return Promise.resolve({ status: 'connected', isConnected: true });
+      }
+      return origSend(target, type, payload, options);
+    };
+    try {
+      // Reset any in-flight state from prior initialization
+      (mcpClient as any).inFlightToolsFetch = null;
+      (mcpClient as any).inFlightToolsRevision = null;
+
+      // Case A: invalidateUnknownCatalog occurs mid-flight -> stale response must NOT flip verified=true or overwrite
+      useConnectionStore.setState({ status: 'connected' });
+      useToolStore.setState({
+        availableTools: [{ name: 'initial.tool', description: 'Init', schema: '{}' }],
+        catalogListVerified: false,
+        catalogRevision: 10,
+        isRefreshingCatalog: false,
+      });
+      const p1 = mcpClient.getAvailableTools(true);
+      assert(pending.length === 1, 'expected first mcp:get-tools request');
+      useToolStore.getState().invalidateUnknownCatalog();
+      assert(useToolStore.getState().catalogRevision === 11, 'catalogRevision must bump on invalidate');
+      pending.shift()!.resolve([{ name: 'stale.tool', description: 'Stale' }, { name: '' }, null]);
+      await p1;
+      assert(useToolStore.getState().catalogListVerified === false, 'stale response must not restore catalogListVerified');
+      assert(
+        useToolStore.getState().availableTools.map(t => t.name).join(',') === 'initial.tool',
+        'stale response must not overwrite store catalog',
+      );
+
+      // Case B: handleToolUpdate pushes newer catalog mid-flight -> stale response must NOT overwrite newer catalog
+      useToolStore.setState({
+        availableTools: [{ name: 'old.tool', description: 'Old', schema: '{}' }],
+        catalogListVerified: false,
+        catalogRevision: 20,
+        isRefreshingCatalog: false,
+      });
+      const p2 = mcpClient.getAvailableTools(true);
+      assert(pending.length === 1, 'expected second mcp:get-tools request');
+      (mcpClient as any).handleToolUpdate([{ name: 'fresh.tool', description: 'Fresh' }, { name: '' }]);
+      assert(useToolStore.getState().catalogListVerified === true, 'fresh tool update should verify catalog');
+      assert(useToolStore.getState().availableTools.map(t => t.name).join(',') === 'fresh.tool', 'fresh catalog stored');
+      pending.shift()!.resolve([{ name: 'stale.tool2', description: 'Stale2' }]);
+      await p2;
+      assert(useToolStore.getState().catalogListVerified === true, 'fresh verification preserved');
+      assert(
+        useToolStore.getState().availableTools.map(t => t.name).join(',') === 'fresh.tool',
+        'stale response must not overwrite fresh handleToolUpdate catalog',
+      );
+
+      // Case C: stale rejection after a newer request started must NOT invalidate newer verified catalog
+      useToolStore.setState({
+        availableTools: [{ name: 'base.tool', description: 'Base', schema: '{}' }],
+        catalogListVerified: false,
+        catalogRevision: 30,
+        isRefreshingCatalog: false,
+      });
+      const pOld = mcpClient.getAvailableTools(true);
+      const oldReq = pending.shift()!;
+      useToolStore.getState().invalidateUnknownCatalog();
+      const pNew = mcpClient.getAvailableTools(true);
+      const newReq = pending.shift()!;
+      newReq.resolve([{ name: 'newest.tool', description: 'Newest' }]);
+      await pNew;
+      assert(useToolStore.getState().catalogListVerified === true, 'newer request verified catalog');
+      oldReq.reject(new Error('stale network timeout'));
+      let oldFailed = false;
+      try { await pOld; } catch { oldFailed = true; }
+      assert(oldFailed, 'stale failed request should reject its caller');
+      assert(useToolStore.getState().catalogListVerified === true, 'stale rejection must not invalidate newer verified catalog');
+      assert(useToolStore.getState().availableTools.map(t => t.name).join(',') === 'newest.tool', 'newer catalog remains intact');
+    } finally {
+      (contextBridge as any).sendMessage = origSend;
+    }
+  });
+
   window.__testResults = results;
   window.__testsDone = true;
 }

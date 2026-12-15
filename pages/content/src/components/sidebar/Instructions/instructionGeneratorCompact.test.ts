@@ -1213,3 +1213,24 @@ test('summarizeCompactToolVisibility reports core/deferred counts and full defer
   assert.equal(full.deferredToolNames.size, 0);
   assert.equal(summarizeCompactToolVisibility([], 'compact').deferredCount, 0);
 });
+
+test('compact instructions prohibit calling host-native tools via JSONL within 3070 char budget', () => {
+  const outDefault = generateInstructionsCompact(makeWebCodexTools(), '', false, false);
+  assert.ok(outDefault.length < 3070, `expected default compact prompt < 3070 chars, got ${outDefault.length}`);
+  assert.ok(/google:search|native/i.test(outDefault), 'expected host-native search prohibition rule in compact instructions');
+
+  const prevLocation = (globalThis as any).location;
+  try {
+    (globalThis as any).location = { hostname: 'gemini.google.com' };
+    const outGemini = generateInstructionsCompact(makeWebCodexTools(), '', false, false);
+    assert.ok(outGemini.length < 3070, `expected Gemini compact prompt < 3070 chars, got ${outGemini.length}`);
+    assert.ok(outGemini.length > outDefault.length, 'Gemini host prompt should include Gemini-specific note');
+    assert.ok(/google:search|native/i.test(outGemini), 'expected host-native search prohibition rule on Gemini');
+  } finally {
+    if (prevLocation === undefined) {
+      delete (globalThis as any).location;
+    } else {
+      (globalThis as any).location = prevLocation;
+    }
+  }
+});

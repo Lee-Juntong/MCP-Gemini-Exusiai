@@ -7,6 +7,7 @@ import type { WebSocketPluginConfig } from '../../types/config.js';
 import { WebSocketTransport } from './WebSocketTransport.js';
 import { MCP_TOOL_CALL_TIMEOUT_MS } from '@extension/shared';
 import { createLogger } from '@extension/shared/lib/logger';
+import { listAllTools } from '../listAllTools.js';
 
 
 const logger = createLogger('WebSocketPlugin');
@@ -251,7 +252,7 @@ export class WebSocketPlugin implements ITransportPlugin {
 
       if (capabilities?.tools) {
         promises.push(
-          client.listTools().then(({ tools }) => {
+          listAllTools(client).then(tools => {
             tools.forEach(item => primitives.push({ type: 'tool', value: item }));
           }),
         );

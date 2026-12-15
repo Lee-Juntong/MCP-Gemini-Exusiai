@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { eventBus } from '../events';
-import { getKnownTools, getToolEnablementState, saveKnownTools, saveToolEnablementState } from '../utils/storage';
+import { readToolEnablementStorage, saveKnownTools, saveToolEnablementState } from '../utils/storage';
 import { resolveEnablement } from './toolEnablement';
 import type { Tool, DetectedTool, ToolExecution } from '../types/stores';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -18,9 +18,15 @@ export interface ToolState {
   // New: Tool enablement state
   enabledTools: Set<string>; // Set of enabled tool names
   isLoadingEnablement: boolean; // Loading state for tool enablement
+  catalogListVerified: boolean;
+  enablementLoadedOk: boolean;
+  isRefreshingCatalog: boolean;
+  catalogRevision: number;
   
   // Actions
-  setAvailableTools: (tools: Tool[]) => void;
+  setAvailableTools: (tools: Tool[], options?: { verified?: boolean }) => void;
+  setRefreshingCatalog: (refreshing: boolean) => void;
+  invalidateUnknownCatalog: () => void;
   addDetectedTool: (tool: DetectedTool) => void;
   clearDetectedTools: () => void;
   startToolExecution: (toolName: string, parameters: Record<string, any>) => string; // Returns execution ID
@@ -36,14 +42,34 @@ export interface ToolState {
   loadToolEnablementState: () => Promise<void>;
 }
 
-const initialState: Omit<ToolState, 'setAvailableTools' | 'addDetectedTool' | 'clearDetectedTools' | 'startToolExecution' | 'updateToolExecution' | 'completeToolExecution' | 'getToolExecution' | 'enableTool' | 'disableTool' | 'enableAllTools' | 'disableAllTools' | 'isToolEnabled' | 'loadToolEnablementState'> = {
+let enablementLoadToken = 0;
+const pendingToggles = new Map<string, boolean>();
+
+const sameToolNameSet = (prev: Tool[], next: Tool[]): boolean => {
+  if (prev.length !== next.length) return false;
+  const prevNames = new Set(prev.map(x => x.name));
+  if (prevNames.size !== next.length) return false;
+  return next.every(x => prevNames.has(x.name));
+};
+
+const sameStringSet = (a: Set<string>, b: Set<string>): boolean => {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+};
+
+const initialState: Omit<ToolState, 'setAvailableTools' | 'setRefreshingCatalog' | 'invalidateUnknownCatalog' | 'addDetectedTool' | 'clearDetectedTools' | 'startToolExecution' | 'updateToolExecution' | 'completeToolExecution' | 'getToolExecution' | 'enableTool' | 'disableTool' | 'enableAllTools' | 'disableAllTools' | 'isToolEnabled' | 'loadToolEnablementState'> = {
   availableTools: [],
   detectedTools: [],
   toolExecutions: {},
   isExecuting: false,
   lastExecutionId: null,
-  enabledTools: new Set(), // Initially empty, will be populated when tools are set
-  isLoadingEnablement: false, // Initially not loading
+  enabledTools: new Set(),
+  isLoadingEnablement: false,
+  catalogListVerified: false,
+  enablementLoadedOk: false,
+  isRefreshingCatalog: false,
+  catalogRevision: 0,
 };
 
 export const useToolStore = create<ToolState>()(
@@ -51,13 +77,32 @@ export const useToolStore = create<ToolState>()(
     (set, get) => ({
       ...initialState,
 
-      setAvailableTools: (tools: Tool[]) => {
-        set({ availableTools: tools });
+      setAvailableTools: (tools: Tool[], options?: { verified?: boolean }) => {
+        set(state => {
+          const changed = !sameToolNameSet(state.availableTools, tools);
+          const verified = options?.verified === true;
+          return {
+            availableTools: tools,
+            catalogListVerified: verified,
+            isLoadingEnablement: true,
+            enablementLoadedOk: false,
+            catalogRevision: changed ? state.catalogRevision + 1 : state.catalogRevision,
+          };
+        });
         logger.debug('[ToolStore] Available tools updated:', tools);
         eventBus.emit('tool:list-updated', { tools });
-        
-        // Load tool enablement state from storage
-        get().loadToolEnablementState();
+        void get().loadToolEnablementState();
+      },
+
+      setRefreshingCatalog: (refreshing: boolean) => {
+        set({ isRefreshingCatalog: refreshing });
+      },
+
+      invalidateUnknownCatalog: () => {
+        set(state => ({
+          catalogListVerified: false,
+          catalogRevision: state.catalogRevision + 1,
+        }));
       },
 
       addDetectedTool: (tool: DetectedTool) => {
@@ -139,73 +184,113 @@ export const useToolStore = create<ToolState>()(
 
       // New: Tool enablement methods
       enableTool: (toolName: string) => {
+        if (get().isLoadingEnablement) {
+          pendingToggles.set(toolName, true);
+          set(state => ({ enabledTools: new Set([...state.enabledTools, toolName]) }));
+          return;
+        }
+        enablementLoadToken++;
+        pendingToggles.delete(toolName);
         set(state => {
           const newEnabledTools = new Set([...state.enabledTools, toolName]);
-          // Save to storage asynchronously
-          saveToolEnablementState(newEnabledTools).catch(error => 
+          saveToolEnablementState(newEnabledTools).catch(error =>
             logger.error('[ToolStore] Failed to save tool enablement state:', error)
           );
           return { enabledTools: newEnabledTools };
         });
-        logger.debug(`Tool enabled: ${toolName}`);
       },
 
       disableTool: (toolName: string) => {
+        if (get().isLoadingEnablement) {
+          pendingToggles.set(toolName, false);
+          set(state => {
+            const newEnabledTools = new Set(state.enabledTools);
+            newEnabledTools.delete(toolName);
+            return { enabledTools: newEnabledTools };
+          });
+          return;
+        }
+        enablementLoadToken++;
+        pendingToggles.delete(toolName);
         set(state => {
           const newEnabledTools = new Set(state.enabledTools);
           newEnabledTools.delete(toolName);
-          // Save to storage asynchronously
-          saveToolEnablementState(newEnabledTools).catch(error => 
+          saveToolEnablementState(newEnabledTools).catch(error =>
             logger.error('[ToolStore] Failed to save tool enablement state:', error)
           );
           return { enabledTools: newEnabledTools };
         });
-        logger.debug(`Tool disabled: ${toolName}`);
       },
 
       enableAllTools: () => {
+        enablementLoadToken++;
+        pendingToggles.clear();
         set(state => {
           const newEnabledTools = new Set(state.availableTools.map(tool => tool.name));
-          // Save to storage asynchronously
-          saveToolEnablementState(newEnabledTools).catch(error => 
+          saveToolEnablementState(newEnabledTools).catch(error =>
             logger.error('[ToolStore] Failed to save tool enablement state:', error)
           );
-          return { enabledTools: newEnabledTools };
+          return { enabledTools: newEnabledTools, isLoadingEnablement: false, enablementLoadedOk: true };
         });
-        logger.debug('[ToolStore] All tools enabled');
       },
 
       disableAllTools: () => {
+        enablementLoadToken++;
+        pendingToggles.clear();
         const newEnabledTools = new Set<string>();
-        set({ enabledTools: newEnabledTools });
-        // Save to storage asynchronously
-        saveToolEnablementState(newEnabledTools).catch(error => 
+        set({ enabledTools: newEnabledTools, isLoadingEnablement: false, enablementLoadedOk: true });
+        saveToolEnablementState(newEnabledTools).catch(error =>
           logger.error('[ToolStore] Failed to save tool enablement state:', error)
         );
-        logger.debug('[ToolStore] All tools disabled');
       },
 
-      isToolEnabled: (toolName: string): boolean => {
-        return get().enabledTools.has(toolName);
-      },
+      isToolEnabled: (toolName: string): boolean => get().enabledTools.has(toolName),
 
       loadToolEnablementState: async () => {
+        const token = ++enablementLoadToken;
         set({ isLoadingEnablement: true });
         try {
-          const [stored, known] = await Promise.all([getToolEnablementState(), getKnownTools()]);
-          const current = get().availableTools.map(tool => tool.name);
-          if (!current.length) {
-            set({ enabledTools: stored, isLoadingEnablement: false });
+          const res = await readToolEnablementStorage();
+          if (token !== enablementLoadToken) return;
+          if (!res.ok) {
+            pendingToggles.clear();
+            set({ isLoadingEnablement: false, enablementLoadedOk: false });
             return;
           }
-          const { enabled, known: nextKnown } = resolveEnablement(stored, known, current);
-          set({ enabledTools: enabled, isLoadingEnablement: false });
-          if (enabled.size !== stored.size) await saveToolEnablementState(enabled);
-          if (!known || nextKnown.size !== known.size) await saveKnownTools(nextKnown);
-          logger.debug(`Tool enablement state loaded: ${enabled.size} names enabled`);
+          const current = get().availableTools.map(tool => tool.name);
+          if (!current.length) {
+            const enabled = new Set(res.stored);
+            let hadPending = false;
+            if (pendingToggles.size > 0) {
+              hadPending = true;
+              for (const [name, on] of pendingToggles.entries()) {
+                if (on) enabled.add(name);
+                else enabled.delete(name);
+              }
+              pendingToggles.clear();
+            }
+            set({ enabledTools: enabled, isLoadingEnablement: false, enablementLoadedOk: true });
+            if (hadPending || !sameStringSet(enabled, res.stored)) await saveToolEnablementState(enabled);
+            return;
+          }
+          const { enabled, known: nextKnown } = resolveEnablement(res.stored, res.known, current);
+          let hadPending = false;
+          if (pendingToggles.size > 0) {
+            hadPending = true;
+            for (const [name, on] of pendingToggles.entries()) {
+              if (on) enabled.add(name);
+              else enabled.delete(name);
+            }
+            pendingToggles.clear();
+          }
+          set({ enabledTools: enabled, isLoadingEnablement: false, enablementLoadedOk: true });
+          if (hadPending || !sameStringSet(enabled, res.stored)) await saveToolEnablementState(enabled);
+          if (!res.known || nextKnown.size !== res.known.size) await saveKnownTools(nextKnown);
         } catch (error) {
+          if (token !== enablementLoadToken) return;
+          pendingToggles.clear();
           logger.error('[ToolStore] Failed to load tool enablement state:', error);
-          set({ isLoadingEnablement: false });
+          set({ isLoadingEnablement: false, enablementLoadedOk: false });
         }
       },
     }),

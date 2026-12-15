@@ -162,7 +162,7 @@ test('unbundled build-time packages are not listed and no copyright line is synt
     const upstream = readFileSync(
       join(repoRoot, 'scripts', 'licenses', 'upstream-licenses', 'cfworker__json-schema@4.1.6.LICENSE'),
       'utf8',
-    ).trim();
+    ).replace(/\r\n/g, '\n').trim();
     assert.ok(out.notices.includes(upstream), 'bundled @cfworker/json-schema must use the verbatim upstream license');
     assert.ok(out.notices.includes('Copyright (c) 2020 Jeremy Danyow'));
 

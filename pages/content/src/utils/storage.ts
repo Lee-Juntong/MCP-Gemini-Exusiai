@@ -263,6 +263,32 @@ export const getKnownTools = async (): Promise<Set<string> | null> => {
   }
 };
 
+export type ToolEnablementStorageReadResult =
+  | { ok: true; stored: Set<string>; known: Set<string> | null }
+  | { ok: false };
+
+export const readToolEnablementStorage = async (): Promise<ToolEnablementStorageReadResult> => {
+  try {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+      logMessage('[Storage] Chrome storage API not available');
+      return { ok: false };
+    }
+    const result = await chrome.storage.local.get([TOOL_ENABLEMENT_KEY, KNOWN_TOOLS_KEY]);
+    const rawEnabled =
+      result && typeof result === 'object' ? (result[TOOL_ENABLEMENT_KEY] as unknown) : undefined;
+    const rawKnown =
+      result && typeof result === 'object' ? (result[KNOWN_TOOLS_KEY] as unknown) : undefined;
+    const stored = Array.isArray(rawEnabled) ? new Set(rawEnabled as string[]) : new Set<string>();
+    const known = Array.isArray(rawKnown) ? new Set(rawKnown as string[]) : null;
+    return { ok: true, stored, known };
+  } catch (error) {
+    logMessage(
+      `[Storage] Error reading tool enablement storage: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { ok: false };
+  }
+};
+
 export const saveKnownTools = async (known: Set<string>): Promise<void> => {
   try {
     await chrome.storage.local.set({ [KNOWN_TOOLS_KEY]: Array.from(known) });

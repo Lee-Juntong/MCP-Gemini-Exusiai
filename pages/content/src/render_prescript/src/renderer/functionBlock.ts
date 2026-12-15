@@ -21,6 +21,7 @@ import { telemetry } from '../../../utils/telemetry';
 import {
   claimAistudioAutomaticInvocation,
   getAistudioCycleEpoch,
+  getAistudioPlaygroundTurnSessionId,
   getAistudioProvenance,
   isAistudioAutomaticActionEnabled,
   isAistudioHost,
@@ -34,6 +35,7 @@ import {
   buildGeminiLogicalCallKey,
   canGeminiAutoExecute,
   claimGeminiAutomaticInvocation,
+  getGeminiSessionGeneration,
   getGeminiTurnIdentity,
   isGeminiAutomaticInvocationActive,
   isGeminiHost,
@@ -47,8 +49,21 @@ import {
 import {
   canAistudioAppsAutoExecute,
   claimAistudioAppsAutoExecution,
+  getAistudioAppsTurnSessionId,
   isAistudioAppsHost,
 } from '../provenance/aistudioAppsTurnGate';
+import {
+  claimUnknownRecoveryRound,
+  classifyToolCallEligibility,
+  clearUnknownAutoInvocation,
+  isUnknownCatalogReady,
+  releaseUnknownRecoveryRound,
+  setUnknownAutoInvocation,
+  type ToolCallEligibility,
+  type UnknownAutoInvocation,
+  type UnknownCatalogState,
+  type UnknownRecoveryHost,
+} from '../recovery/unknownToolPolicy';
 
 // Define custom property for tracking scroll state
 
@@ -112,8 +127,22 @@ let execChain: Promise<void> = Promise.resolve();
 const scheduledAutoExecBlocks = new Set<string>();
 const scheduledAutoExecTimers = new Map<
   string,
-  { timeoutKey: string; invocationId?: string | null; geminiInvocationId?: string | null; geminiLogicalKey?: string | null }
+  {
+    timeoutKey: string;
+    invocationId?: string | null;
+    geminiInvocationId?: string | null;
+    geminiLogicalKey?: string | null;
+    unknownInfo?: UnknownAutoInvocation | null;
+    cardEl?: Element | null;
+  }
 >();
+
+const releaseUnknownAuto = (unknownInfo?: UnknownAutoInvocation | null, cardEl?: Element | null): void => {
+  if (cardEl) clearUnknownAutoInvocation(cardEl);
+  if (unknownInfo) {
+    releaseUnknownRecoveryRound(unknownInfo.chainKey, unknownInfo.roundKey, unknownInfo.holderId);
+  }
+};
 const syncAutoExecScheduledCount = (): void => {
   if (typeof window !== 'undefined') {
     (window as any).__mcpAutoExecScheduled = scheduledAutoExecBlocks.size;
@@ -145,6 +174,7 @@ const cancelScheduledAutoExecution = (blockId?: string | null, geminiLogicalKey?
       PerformanceUtils.cleanupTimeout(entry.timeoutKey);
       releaseAistudioAutomaticInvocation(entry.invocationId);
       releaseGeminiAutomaticInvocation(entry.geminiInvocationId);
+      releaseUnknownAuto(entry.unknownInfo, entry.cardEl);
       scheduledAutoExecTimers.delete(id);
     }
     executionTracker.cleanupBlock(id);
@@ -279,6 +309,123 @@ const isExtensionContextAlive = (): boolean => {
  * On AI Studio the call must still belong to the current submission turn and the tool must still
  * be enabled. Other hosts keep their existing behavior.
  */
+const appsReplyIds = new WeakMap<Element, string>();
+let nextAppsReplySeq = 1;
+let unknownHolderSeq = 1;
+
+const getUnknownRecoveryHost = (): UnknownRecoveryHost | null => {
+  if (isAistudioHost()) return 'aistudio';
+  if (isAistudioAppsHost()) return 'aistudio-apps';
+  if (isGeminiHost()) return 'gemini';
+  return null;
+};
+
+const getWindowCatalogSnapshot = () => {
+  if (typeof window === 'undefined') {
+    return { state: undefined, available: undefined, enabled: undefined, catalogReady: false };
+  }
+  const state = (window as any).__mcpUnknownCatalogState as UnknownCatalogState | undefined;
+  const available = (window as any).__mcpAvailableToolNames as string[] | undefined;
+  const enabled = (window as any).__mcpToolEnablement as string[] | undefined;
+  return {
+    state,
+    available,
+    enabled,
+    catalogReady: isUnknownCatalogReady(state, available),
+  };
+};
+
+const classifyHostToolEligibility = (
+  functionName: string,
+  autoExecute: boolean,
+): ToolCallEligibility | null => {
+  const host = getUnknownRecoveryHost();
+  if (!host) return null;
+  const snap = getWindowCatalogSnapshot();
+  if (!Array.isArray(snap.enabled)) return null;
+  return classifyToolCallEligibility({
+    toolName: functionName,
+    availableToolNames: snap.available,
+    enabledTools: snap.enabled,
+    catalogReady: snap.catalogReady,
+    autoExecute,
+    isMetaTool: isMetaTool(functionName),
+  });
+};
+
+const getAppsReplyKey = (el: Element | null): string | null => {
+  if (!el) return null;
+  const chat = el.closest('ms-code-assistant-chat');
+  if (!chat) return null;
+  if (el.closest('.bubble.user, [data-role="user" i], [data-turn-role="user" i]')) return null;
+  let container: Element | null = el.closest(
+    '.bubble:not(.user), [data-turn-id], [data-message-id], [data-role="model" i], [data-role="assistant" i], [data-turn-role="model" i], [data-turn-role="assistant" i]',
+  );
+  if (!container) {
+    let node: Element | null = el;
+    while (node && node.parentElement && node.parentElement !== chat) {
+      node = node.parentElement;
+    }
+    container = node && node !== chat ? node : null;
+  }
+  if (!container || container === chat) return null;
+  if (container.matches('.bubble.user, [data-role="user" i], [data-turn-role="user" i]')) return null;
+  const explicitId =
+    container.getAttribute('data-turn-id') ||
+    container.getAttribute('data-message-id') ||
+    container.getAttribute('id');
+  if (explicitId && explicitId.trim()) return `apps-reply:${explicitId.trim()}`;
+  let assigned = appsReplyIds.get(container);
+  if (!assigned) {
+    assigned = `apps-reply-el:${nextAppsReplySeq++}`;
+    appsReplyIds.set(container, assigned);
+  }
+  return assigned;
+};
+
+const tryClaimUnknownAutoInvocation = (
+  cardId: string,
+  cardDiv: HTMLElement,
+  sourceBlock: Element | null,
+  functionName: string,
+  provenance: AistudioProvenance | null,
+  geminiTurn: GeminiTurnIdentity | null,
+): UnknownAutoInvocation | null => {
+  const host = getUnknownRecoveryHost();
+  if (!host) return null;
+  const snap = getWindowCatalogSnapshot();
+  if (!snap.state || !snap.catalogReady) return null;
+
+  let chainKey: string;
+  let roundKey: string | null;
+  if (host === 'aistudio') {
+    chainKey = `aistudio:${getAistudioPlaygroundTurnSessionId()}`;
+    roundKey = provenance ? `${provenance.epoch}:${provenance.turnId}` : null;
+  } else if (host === 'aistudio-apps') {
+    chainKey = `apps:${getAistudioAppsTurnSessionId()}`;
+    roundKey = getAppsReplyKey(cardDiv.isConnected ? cardDiv : sourceBlock);
+  } else {
+    chainKey = `gemini:${getGeminiSessionGeneration()}`;
+    roundKey = geminiTurn ? `${geminiTurn.sessionId}:${geminiTurn.turnId}` : null;
+  }
+  if (!roundKey) return null;
+
+  const holderId = `unk_${cardId}_${unknownHolderSeq++}`;
+  const claim = claimUnknownRecoveryRound(chainKey, roundKey, holderId);
+  if (!claim.ok) return null;
+
+  const info: UnknownAutoInvocation = {
+    host,
+    toolName: functionName,
+    chainKey,
+    roundKey,
+    holderId,
+    catalogRevision: snap.state.catalogRevision,
+  };
+  setUnknownAutoInvocation(cardDiv, info);
+  return info;
+};
+
 const canAutoExecuteNow = (
   block: HTMLElement | null,
   details: {
@@ -287,14 +434,54 @@ const canAutoExecuteNow = (
     provenance?: AistudioProvenance | null;
     geminiTurn?: GeminiTurnIdentity | null;
     geminiInvocationId?: string | null;
+    unknownInfo?: UnknownAutoInvocation | null;
   },
 ): boolean => {
   if (!isExtensionContextAlive()) return false;
   if (block?.getAttribute('data-mcp-manual-executed') === '1') return false;
   const automationState = getAutomationState();
+
+  if (details.unknownInfo) {
+    if (automationState.autoExecute !== true) return false;
+    const snap = getWindowCatalogSnapshot();
+    if (!snap.state || !snap.catalogReady) return false;
+    if (snap.state.catalogRevision !== details.unknownInfo.catalogRevision) return false;
+    const eligibility = classifyHostToolEligibility(details.functionName, true);
+    if (eligibility !== 'unknown-recovery') return false;
+    if (isGeminiHost()) {
+      if (!canGeminiAutoExecute(block)) return false;
+      if (details.geminiTurn && !isGeminiTurnCurrent(block, details.geminiTurn)) return false;
+      if (
+        details.geminiTurn &&
+        details.callId &&
+        details.geminiInvocationId &&
+        !isGeminiAutomaticInvocationActive(details.geminiTurn, details.callId, details.geminiInvocationId)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (isAistudioAppsHost()) {
+      return canAistudioAppsAutoExecute(block, details.functionName) && getAppsReplyKey(block) === details.unknownInfo.roundKey;
+    }
+    if (isAistudioHost()) {
+      if (!details.provenance || !isAistudioProvenanceCurrent(details.provenance) || !block) return false;
+      const current = getAistudioProvenance(block);
+      return !!current
+        && current.epoch === details.provenance.epoch
+        && current.turnId === details.provenance.turnId
+        && current.userTurnId === details.provenance.userTurnId;
+    }
+    return false;
+  }
+
   const settingOn = automationState.autoExecute || (isMetaTool(details.functionName) && automationState.autoDiscovery);
   if (!settingOn) return false;
   if (isDiscoveryBlockedByDisableAll(details.functionName)) return false;
+  const hostEligibility = classifyHostToolEligibility(details.functionName, automationState.autoExecute);
+  if (hostEligibility && hostEligibility !== 'meta' && hostEligibility !== 'known-enabled') {
+    return false;
+  }
 
   if (isGeminiHost()) {
     if (!canGeminiAutoExecute(block)) return false;
@@ -1291,6 +1478,7 @@ const AutoExecutionUtils = {
         logger.debug(`Auto-execute: Giving up on block ${blockId} after ${attempts - 1} attempts`);
         releaseAistudioAutomaticInvocation(functionDetails.invocationId);
         releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+        releaseUnknownAuto(functionDetails.unknownInfo, functionDetails.cardEl);
         executionTracker.cleanupBlock(blockId);
         return;
       }
@@ -1310,6 +1498,8 @@ const AutoExecutionUtils = {
         invocationId: functionDetails.invocationId,
         geminiInvocationId: functionDetails.geminiInvocationId,
         geminiLogicalKey: functionDetails.geminiLogicalKey,
+        unknownInfo: functionDetails.unknownInfo,
+        cardEl: functionDetails.cardEl,
       });
       PerformanceUtils.setManagedTimeout(
         timeoutKey,
@@ -1326,6 +1516,7 @@ const AutoExecutionUtils = {
             )
           ) {
             logger.debug(`Auto-execute: Gemini logical call no longer active for block ${blockId}; cancelling`);
+            releaseUnknownAuto(functionDetails.unknownInfo, functionDetails.cardEl);
             executionTracker.cleanupBlock(blockId);
             return;
           }
@@ -1355,6 +1546,7 @@ const AutoExecutionUtils = {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - not found in DOM`);
               releaseAistudioAutomaticInvocation(functionDetails.invocationId);
               releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+              releaseUnknownAuto(functionDetails.unknownInfo, functionDetails.cardEl);
               executionTracker.cleanupBlock(blockId);
             }
             return;
@@ -1373,13 +1565,16 @@ const AutoExecutionUtils = {
                 );
           if (finalCheckExecuted) {
             logger.debug(`Auto-execute: Function already executed, skipping.`);
+            releaseUnknownAuto(functionDetails.unknownInfo, currentBlock ?? functionDetails.cardEl);
             executionTracker.cleanupBlock(blockId);
             return;
           }
 
           if (!canAutoExecuteNow(currentBlock, functionDetails)) {
             logger.debug(`Auto-execute: eligibility changed before click for block ${blockId}; cancelling`);
+            releaseAistudioAutomaticInvocation(functionDetails.invocationId);
             releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+            releaseUnknownAuto(functionDetails.unknownInfo, currentBlock ?? functionDetails.cardEl);
             executionTracker.cleanupBlock(blockId);
             return;
           }
@@ -1400,21 +1595,36 @@ const AutoExecutionUtils = {
                   // change, Disable All, navigation or a remount may have invalidated it.
                   if (!activeBlock || !canAutoExecuteNow(activeBlock, functionDetails)) {
                     logger.debug(`Auto-execute: eligibility changed in queue for block ${blockId}; skipping click`);
+                    releaseAistudioAutomaticInvocation(functionDetails.invocationId);
                     releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+                    releaseUnknownAuto(functionDetails.unknownInfo, activeBlock ?? functionDetails.cardEl);
                     return;
                   }
                   telemetry('auto_execute');
                   const queuedButton = activeBlock.querySelector<HTMLButtonElement>('.execute-button');
-                  if (functionDetails.invocationId && queuedButton) {
+                  if (!queuedButton) {
+                    releaseAistudioAutomaticInvocation(functionDetails.invocationId);
+                    releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+                    releaseUnknownAuto(functionDetails.unknownInfo, activeBlock);
+                    return;
+                  }
+                  if (functionDetails.unknownInfo) {
+                    setUnknownAutoInvocation(activeBlock, functionDetails.unknownInfo);
+                  }
+                  if (functionDetails.invocationId) {
                     queuedButton.setAttribute('data-mcp-invocation-id', functionDetails.invocationId);
                   }
-                  if (functionDetails.geminiInvocationId && queuedButton) {
+                  if (functionDetails.geminiInvocationId) {
                     queuedButton.setAttribute('data-mcp-gemini-invocation-id', functionDetails.geminiInvocationId);
                   }
+                  if (isAistudioAppsHost()) {
+                    queuedButton.setAttribute('data-mcp-apps-auto', '1');
+                  }
                   try {
-                    queuedButton?.click();
+                    queuedButton.click();
                   } finally {
-                    queuedButton?.removeAttribute('data-mcp-gemini-invocation-id');
+                    queuedButton.removeAttribute('data-mcp-gemini-invocation-id');
+                    queuedButton.removeAttribute('data-mcp-apps-auto');
                   }
                   await waitForSettled(activeBlock);
                 } catch (e) {
@@ -1433,12 +1643,15 @@ const AutoExecutionUtils = {
               logger.debug(`Auto-execute: Giving up on block ${blockId} - button not found`);
               releaseAistudioAutomaticInvocation(functionDetails.invocationId);
               releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+              releaseUnknownAuto(functionDetails.unknownInfo, currentBlock ?? functionDetails.cardEl);
               executionTracker.cleanupBlock(blockId);
             }
           }
           } catch (error) {
             logger.error(`Auto-execute timer error for block ${blockId}:`, error);
+            releaseAistudioAutomaticInvocation(functionDetails.invocationId);
             releaseGeminiAutomaticInvocation(functionDetails.geminiInvocationId);
+            releaseUnknownAuto(functionDetails.unknownInfo, functionDetails.cardEl);
             executionTracker.cleanupBlock(blockId);
           }
         },
@@ -1541,11 +1754,22 @@ const recheckDeferredAistudioCards = (): void => {
     const isMeta = isMetaTool(entry.functionName);
     if (automationState.autoExecute !== true && !(isMeta && automationState.autoDiscovery)) continue;
     if (isDiscoveryBlockedByDisableAll(entry.functionName)) continue;
-    if (!isAistudioAutomaticActionEnabled(entry.functionName)) continue;
+    const eligibility = classifyHostToolEligibility(entry.functionName, automationState.autoExecute);
+    const isUnknown = eligibility === 'unknown-recovery';
+    if (!isUnknown && !isAistudioAutomaticActionEnabled(entry.functionName)) continue;
     if (executionTracker.isBlockExecuted(cardId) === true) continue;
 
     const invocationId = claimAistudioAutomaticInvocation(provenance, entry.callId);
     if (!invocationId) continue;
+
+    let unknownInfo: UnknownAutoInvocation | null = null;
+    if (isUnknown) {
+      unknownInfo = tryClaimUnknownAutoInvocation(cardId, entry.cardDiv, entry.block, entry.functionName, provenance, null);
+      if (!unknownInfo) {
+        releaseAistudioAutomaticInvocation(invocationId);
+        continue;
+      }
+    }
 
     executionTracker.markFunctionExecuted(entry.callId, entry.contentSignature, entry.functionName);
     executionTracker.markBlockExecuted(cardId);
@@ -1561,6 +1785,8 @@ const recheckDeferredAistudioCards = (): void => {
       geminiTurn: null,
       geminiInvocationId: null,
       geminiLogicalKey: null,
+      unknownInfo,
+      cardEl: entry.cardDiv,
     });
   }
 };
@@ -1606,10 +1832,21 @@ const recheckDeferredGeminiCards = (): void => {
     const isMeta = isMetaTool(entry.functionName);
     const settingOn = automationState.autoExecute || (isMeta && automationState.autoDiscovery);
     if (!settingOn || isDiscoveryBlockedByDisableAll(entry.functionName)) continue;
+    const eligibility = classifyHostToolEligibility(entry.functionName, automationState.autoExecute);
+    if (eligibility && eligibility !== 'meta' && eligibility !== 'known-enabled' && eligibility !== 'unknown-recovery') continue;
     if (executionTracker.isBlockExecuted(cardId) === true) continue;
 
     const geminiInvocationId = claimGeminiAutomaticInvocation(geminiTurn, entry.callId);
     if (!geminiInvocationId) continue;
+
+    let unknownInfo: UnknownAutoInvocation | null = null;
+    if (eligibility === 'unknown-recovery') {
+      unknownInfo = tryClaimUnknownAutoInvocation(cardId, entry.cardDiv, entry.block, entry.functionName, null, geminiTurn);
+      if (!unknownInfo) {
+        releaseGeminiAutomaticInvocation(geminiInvocationId);
+        continue;
+      }
+    }
 
     executionTracker.markBlockExecuted(cardId);
     AutoExecutionUtils.setupOptimizedAutoExecution(cardId, {
@@ -1622,6 +1859,8 @@ const recheckDeferredGeminiCards = (): void => {
       geminiTurn,
       geminiInvocationId,
       geminiLogicalKey: buildGeminiLogicalCallKey(geminiTurn, entry.callId),
+      unknownInfo,
+      cardEl: entry.cardDiv,
     });
   }
 };
@@ -1882,8 +2121,15 @@ const renderCard = (
         // AI Studio: only a model turn positively tied to this submission may auto-run. Historical
         // cards remain visible and manually runnable. A card whose user turn is still mounting
         // (empty bubble receiving text later) stays pending and is rechecked on that binding signal.
-        if (isAistudioHost() && (!provenance || !isAistudioAutomaticActionEnabled(functionName))) {
-          if (!provenance && isAistudioAutomaticActionEnabled(functionName) && isAistudioTurnDeferred(block)) {
+        const hostEligibility = classifyHostToolEligibility(functionName, autoExecuteEnabled);
+        if (hostEligibility && hostEligibility !== 'meta' && hostEligibility !== 'known-enabled' && hostEligibility !== 'unknown-recovery') {
+          logger.debug(`Auto-execution blocked by eligibility (${hostEligibility}) for ${cardId} (${functionName})`);
+          return;
+        }
+        const isUnknownRecovery = hostEligibility === 'unknown-recovery';
+        const aistudioEligible = isUnknownRecovery || isAistudioAutomaticActionEnabled(functionName);
+        if (isAistudioHost() && (!provenance || !aistudioEligible)) {
+          if (!provenance && aistudioEligible && isAistudioTurnDeferred(block)) {
             deferAistudioCard({
               block,
               cardDiv: blockDiv,
@@ -1938,6 +2184,17 @@ const renderCard = (
           return;
         }
 
+        let unknownInfo: UnknownAutoInvocation | null = null;
+        if (isUnknownRecovery) {
+          unknownInfo = tryClaimUnknownAutoInvocation(cardId, blockDiv, block, functionName, provenance, geminiTurn);
+          if (!unknownInfo) {
+            releaseAistudioAutomaticInvocation(invocationId);
+            releaseGeminiAutomaticInvocation(geminiInvocationId);
+            logger.debug(`Auto-execution blocked: unknown-tool recovery budget exhausted or missing reply container for ${cardId} (${functionName})`);
+            return;
+          }
+        }
+
         if (!isGeminiHost()) {
           executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
         }
@@ -1953,6 +2210,8 @@ const renderCard = (
           geminiTurn,
           geminiInvocationId,
           geminiLogicalKey: geminiTurn ? buildGeminiLogicalCallKey(geminiTurn, callId) : null,
+          unknownInfo,
+          cardEl: blockDiv,
         };
 
         AutoExecutionUtils.setupOptimizedAutoExecution(cardId, functionDetails);
@@ -1989,6 +2248,30 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
 
   // Early exit checks
   if (!functionInfo.hasFunctionCalls || block.closest('.function-block')) {
+    if (
+      !functionInfo.hasFunctionCalls &&
+      !block.closest('.function-block') &&
+      functionInfo.detectionStatus === 'not_mcp'
+    ) {
+      const existingBlockId = block.getAttribute('data-block-id') || block.getAttribute('data-monitored-node');
+      if (existingBlockId) {
+        const hasCompletedCard = !!document.querySelector(
+          `.function-block.function-complete:is([data-block-id="${existingBlockId}"], [data-block-id^="${existingBlockId}-s"])`,
+        );
+        const hasTrackedCard =
+          renderedFunctionBlocks.has(existingBlockId) ||
+          !!document.querySelector(
+            `.function-block:is([data-block-id="${existingBlockId}"], [data-block-id^="${existingBlockId}-s"])`,
+          );
+        if (!hasCompletedCard && hasTrackedCard) {
+          document.dispatchEvent(
+            new CustomEvent('mcp:rollback-loading-block', {
+              detail: { element: block, blockId: existingBlockId },
+            }),
+          );
+        }
+      }
+    }
     if (CONFIG.debug && !functionInfo.hasFunctionCalls) {
       const textContent = block.textContent?.trim() || '';
       if (textContent.length === 0) {
@@ -2365,8 +2648,15 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
           logger.debug(`Auto-execution disabled by user settings for block ${blockId} (${functionName})`);
           return true;
         }
-        if (isAistudioHost() && (!provenance || !isAistudioAutomaticActionEnabled(functionName))) {
-          if (!provenance && isAistudioAutomaticActionEnabled(functionName) && isAistudioTurnDeferred(block)) {
+        const hostEligibility = classifyHostToolEligibility(functionName, autoExecuteEnabled);
+        if (hostEligibility && hostEligibility !== 'meta' && hostEligibility !== 'known-enabled' && hostEligibility !== 'unknown-recovery') {
+          logger.debug(`Auto-execution blocked by eligibility (${hostEligibility}) for ${blockId} (${functionName})`);
+          return true;
+        }
+        const isUnknownRecovery = hostEligibility === 'unknown-recovery';
+        const aistudioEligible = isUnknownRecovery || isAistudioAutomaticActionEnabled(functionName);
+        if (isAistudioHost() && (!provenance || !aistudioEligible)) {
+          if (!provenance && aistudioEligible && isAistudioTurnDeferred(block)) {
             deferAistudioCard({
               block,
               cardDiv: blockDiv,
@@ -2421,6 +2711,17 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
           return true;
         }
 
+        let unknownInfo: UnknownAutoInvocation | null = null;
+        if (isUnknownRecovery) {
+          unknownInfo = tryClaimUnknownAutoInvocation(blockId, blockDiv, block, functionName, provenance, geminiTurn);
+          if (!unknownInfo) {
+            releaseAistudioAutomaticInvocation(invocationId);
+            releaseGeminiAutomaticInvocation(geminiInvocationId);
+            logger.debug(`Auto-execution blocked: unknown-tool recovery budget exhausted or missing reply container for ${blockId} (${functionName})`);
+            return true;
+          }
+        }
+
         if (!isGeminiHost()) {
           executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
         }
@@ -2438,6 +2739,8 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
           geminiTurn,
           geminiInvocationId,
           geminiLogicalKey: geminiTurn ? buildGeminiLogicalCallKey(geminiTurn, callId) : null,
+          unknownInfo,
+          cardEl: blockDiv,
         };
 
         AutoExecutionUtils.setupOptimizedAutoExecution(blockId, functionDetails);

@@ -92,7 +92,36 @@ const PATTERN_CACHE = {
 
 // Debounced rendering to prevent rapid-fire updates
 const renderingDebouncer = new Map<string, ReturnType<typeof setTimeout>>();
+const periodicCheckers = new Map<string, ReturnType<typeof setInterval>>();
 const RENDER_DEBOUNCE_MS = 50; // 50ms debounce for smooth rendering
+
+/**
+ * Completely tear down streaming observers, timers, and per-block state for a blockId.
+ */
+export const cleanupStreamMonitoring = (blockId: string): void => {
+  const observer = streamingObservers.get(blockId);
+  if (observer) {
+    observer.disconnect();
+    streamingObservers.delete(blockId);
+  }
+  const checker = periodicCheckers.get(blockId);
+  if (checker) {
+    clearInterval(checker);
+    periodicCheckers.delete(blockId);
+  }
+  const debounceTimer = renderingDebouncer.get(blockId);
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    renderingDebouncer.delete(blockId);
+  }
+  completedStreams.delete(blockId);
+  streamingLastUpdated.delete(blockId);
+  abruptlyEndedStreams.delete(blockId);
+  updateQueue.delete(blockId);
+  resyncingBlocks.delete(blockId);
+  completionStabilityTracker.delete(blockId);
+  parameterContentCache.delete(blockId);
+};
 
 // Make resyncingBlocks globally accessible to prevent re-rendering during resync
 if (typeof window !== 'undefined') {
@@ -218,66 +247,91 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   let pausedAfterWarning = false;
 
   // Setup a periodic checker for this node that can detect abrupt endings
+  const stopPeriodicChecker = (): void => {
+    clearInterval(periodicChecker);
+    if (periodicCheckers.get(blockId) === periodicChecker) {
+      periodicCheckers.delete(blockId);
+    }
+  };
+
   const checkForAbruptEnd = (): void => {
     // Stop checking completed blocks so intervals don't accumulate in long chats
     if (completedStreams.has(blockId)) {
-      clearInterval(periodicChecker);
+      stopPeriodicChecker();
       return;
     }
 
     // If node is no longer in the DOM, clean up
     if (!document.body.contains(node)) {
-      clearInterval(periodicChecker);
+      stopPeriodicChecker();
       return;
     }
 
     const currentContent = node.textContent || '';
     const currentLength = currentContent.length;
 
-    // Check if content has incomplete tags (XML or JSON)
-    const hasOpenFunctionCallsTag =
-      currentContent.includes('<function_calls>') && !currentContent.includes('</function_calls>');
-    const hasOpenInvokeTag = currentContent.includes('<invoke') && !currentContent.includes('</invoke>');
-    const hasOpenParameterTags =
-      (currentContent.match(/<parameter[^>]*>/g) || []).length > (currentContent.match(/<\/parameter>/g) || []).length;
+    const loadingCards = document.querySelectorAll<HTMLElement>(
+      `.function-block.function-loading:is([data-block-id="${blockId}"], [data-block-id^="${blockId}-s"])`,
+    );
 
-    // Check for incomplete JSON — count starts vs ends so a stalled SECOND call is
-    // still detected once the first call's function_call_end already exists.
-    const jsonStarts = (currentContent.match(/function_call_start/g) || []).length;
-    const jsonEnds = (currentContent.match(/function_call_end/g) || []).length;
-    const hasIncompleteJSON = jsonStarts > jsonEnds;
+    if (loadingCards.length === 0) {
+      inactivePeriods = 0;
+      lastContentLength = currentLength;
+      return;
+    }
 
-    const isIncomplete = hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
-    if (isIncomplete && currentLength === lastContentLength) {
+    const info = containsFunctionCalls(node);
+    if (info.detectionStatus === 'not_mcp') {
+      stopPeriodicChecker();
+      document.dispatchEvent(
+        new CustomEvent('mcp:rollback-loading-block', {
+          detail: { element: node, blockId },
+        }),
+      );
+      return;
+    }
+
+    if (currentLength === lastContentLength) {
       inactivePeriods++;
 
       if (inactivePeriods >= 3) {
-        // This stream has likely ended abruptly
+        if (info.detectionStatus !== 'confirmed_mcp') {
+          stopPeriodicChecker();
+          document.dispatchEvent(
+            new CustomEvent('mcp:rollback-loading-block', {
+              detail: { element: node, blockId },
+            }),
+          );
+          return;
+        }
+
+        if (info.isComplete) {
+          // Source is already complete; trigger a catch-up render instead of marking it stalled
+          renderFunctionCall(node as HTMLPreElement, { current: false });
+          inactivePeriods = 0;
+          lastContentLength = currentLength;
+          return;
+        }
+
+        // Confirmed MCP stream is still incomplete -> mark loading cards as abruptly ended
         abruptlyEndedStreams.add(blockId);
 
-        // Signal every still-loading card owned by this block (including multi-call segments
-        // `${blockId}-s1`, `${blockId}-s2`, …) as stalled right away instead of spinning forever.
-        const openCards = document.querySelectorAll<HTMLElement>(
-          `.function-block:is(.function-loading, .function-stalled):is([data-block-id="${blockId}"], [data-block-id^="${blockId}-s"])`,
-        );
-        if (openCards.length > 0) {
-          for (const card of openCards) {
-            if (card.classList.contains('function-stalled')) continue;
-            const cardId = card.getAttribute('data-block-id') || blockId;
-            document.dispatchEvent(
-              new CustomEvent('stream-abruptly-ended', {
-                detail: { blockId: cardId, element: card },
-              }),
-            );
-          }
-
-          if (CONFIG.debug) {
-            logger.debug(`Detected abruptly ended stream for block ${blockId} (${openCards.length} open card(s))`);
-          }
-          // Wait for fresh source text before checking for another stalled segment.
-          pausedAfterWarning = true;
-          clearInterval(periodicChecker);
+        for (const card of loadingCards) {
+          if (card.classList.contains('function-stalled') || card.classList.contains('function-complete')) continue;
+          const cardId = card.getAttribute('data-block-id') || blockId;
+          document.dispatchEvent(
+            new CustomEvent('stream-abruptly-ended', {
+              detail: { blockId: cardId, element: card, rawContent: currentContent },
+            }),
+          );
         }
+
+        if (CONFIG.debug) {
+          logger.debug(`Detected abruptly ended stream for block ${blockId} (${loadingCards.length} loading card(s))`);
+        }
+        // Wait for fresh source text before checking for another stalled segment.
+        pausedAfterWarning = true;
+        stopPeriodicChecker();
       }
     } else {
       // Reset if content changed
@@ -286,6 +340,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     }
   };
   let periodicChecker = setInterval(checkForAbruptEnd, 1000);
+  periodicCheckers.set(blockId, periodicChecker);
 
   const observer = new MutationObserver(mutations => {
     const isProcessingFlag = window._isProcessing !== undefined ? window._isProcessing : isProcessing;
@@ -344,6 +399,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       if (pausedAfterWarning) {
         pausedAfterWarning = false;
         periodicChecker = setInterval(checkForAbruptEnd, 1000);
+        periodicCheckers.set(blockId, periodicChecker);
       }
 
       // Update the last updated timestamp when content changes

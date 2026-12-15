@@ -307,13 +307,166 @@ export const analyzeJSONSegment = (
  * Check if content contains JSON-style function calls
  * Returns detailed information about the JSON function call state
  */
+const skipWhitespace = (s: string, start: number): number => {
+  let i = start;
+  while (i < s.length && /\s/.test(s[i])) i++;
+  return i;
+};
+
+const readQuotedString = (
+  s: string,
+  start: number,
+): { closed: boolean; value: string; nextIndex: number } | null => {
+  const quote = s[start];
+  if (quote !== '"' && quote !== "'") return null;
+  let i = start + 1;
+  let value = '';
+  let escaped = false;
+  while (i < s.length) {
+    const ch = s[i];
+    if (escaped) {
+      value += ch;
+      escaped = false;
+      i++;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      i++;
+      continue;
+    }
+    if (ch === quote) {
+      return { closed: true, value, nextIndex: i + 1 };
+    }
+    value += ch;
+    i++;
+  }
+  return { closed: false, value, nextIndex: i };
+};
+
+const skipTopLevelJsonValue = (s: string, start: number): number => {
+  let i = start;
+  let depth = 0;
+  let inQuote: '"' | "'" | null = null;
+  let escaped = false;
+
+  while (i < s.length) {
+    const ch = s[i];
+    if (inQuote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      if (depth === 0) {
+        return i;
+      }
+      depth--;
+      i++;
+      continue;
+    }
+    if (ch === ',' && depth === 0) {
+      return i;
+    }
+    i++;
+  }
+  return i;
+};
+
+const stripLocalizedPartialPrefix = (line: string): string => {
+  let cleaned = stripLanguageTags(line.trim());
+  if (cleaned && !cleaned.startsWith('{')) {
+    const braceIdx = cleaned.indexOf('{');
+    if (braceIdx > 0) {
+      const prefix = cleaned.slice(0, braceIdx).trim();
+      if (prefix.length <= 24 && !/[;=()\[\]]/.test(prefix)) {
+        cleaned = cleaned.slice(braceIdx);
+      }
+    }
+  }
+  return cleaned;
+};
+
+const classifyPartialJSONLine = (cleaned: string): 'confirmed_mcp' | 'pending' | 'not_mcp' => {
+  if (!cleaned.startsWith('{') || cleaned.endsWith('}')) return 'not_mcp';
+
+  let i = 1;
+  let seenAnyKey = false;
+
+  while (i < cleaned.length) {
+    i = skipWhitespace(cleaned, i);
+    if (i >= cleaned.length) {
+      return seenAnyKey ? 'not_mcp' : 'pending';
+    }
+    if (cleaned[i] === '}') {
+      return 'not_mcp';
+    }
+
+    const key = readQuotedString(cleaned, i);
+    if (!key) return 'not_mcp';
+    if (!key.closed) {
+      return !seenAnyKey && 'type'.startsWith(key.value) ? 'pending' : 'not_mcp';
+    }
+    seenAnyKey = true;
+    i = skipWhitespace(cleaned, key.nextIndex);
+
+    if (i >= cleaned.length) {
+      return key.value === 'type' ? 'pending' : 'not_mcp';
+    }
+    if (cleaned[i] !== ':') return 'not_mcp';
+    i = skipWhitespace(cleaned, i + 1);
+
+    if (i >= cleaned.length) {
+      return key.value === 'type' ? 'pending' : 'not_mcp';
+    }
+
+    if (key.value === 'type') {
+      const val = readQuotedString(cleaned, i);
+      if (!val) return 'not_mcp';
+      if (!val.closed) {
+        return 'function_call_start'.startsWith(val.value) ? 'pending' : 'not_mcp';
+      }
+      return val.value === 'function_call_start' ? 'confirmed_mcp' : 'not_mcp';
+    }
+
+    i = skipTopLevelJsonValue(cleaned, i);
+    if (i >= cleaned.length) {
+      return 'not_mcp';
+    }
+    if (cleaned[i] === ',') {
+      i++;
+      continue;
+    }
+    return 'not_mcp';
+  }
+
+  return seenAnyKey ? 'not_mcp' : 'pending';
+};
+
 export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   let content = '';
 
   // Skip if this element is inside a function-block (avoid re-parsing rendered UI)
-  if (block.closest('.function-block')) {
+  if (typeof block.closest === 'function' && block.closest('.function-block')) {
     return {
       hasFunctionCalls: false,
+      detectionStatus: 'not_mcp',
       isComplete: false,
       hasInvoke: false,
       hasParameters: false,
@@ -326,8 +479,9 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
 
   // Priority 1: Check if this element IS the hidden pre from codemirror-accessor
   // Hidden pre elements have id="cm-hidden-pre-*" or data-cm-source attribute
-  const isHiddenPre = block.id?.startsWith('cm-hidden-pre-') ||
-    block.hasAttribute('data-cm-source');
+  const isHiddenPre =
+    block.id?.startsWith('cm-hidden-pre-') ||
+    (typeof block.hasAttribute === 'function' && block.hasAttribute('data-cm-source'));
   if (isHiddenPre && block.textContent) {
     content = block.textContent.trim();
     if (CONFIG.debug) {
@@ -335,16 +489,16 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     }
   }
 
-  // Priority 2: Check for hidden pre element linked to this block
-  // This is for Monaco/CodeMirror editors
-  if (!content) {
+  // Priority 2: Check for hidden pre element linked to this block (Monaco/CodeMirror editors)
+  if (!content && typeof block.getAttribute === 'function' && typeof document !== 'undefined') {
     const cmMonitoredId = block.getAttribute('data-cm-monitored');
     const blockId = block.getAttribute('data-block-id');
     const cmSourceId = block.getAttribute('data-cm-source');
     const sourceId = cmMonitoredId || blockId || cmSourceId;
 
     if (sourceId) {
-      const hiddenPre = document.getElementById(`cm-hidden-pre-${sourceId}`) ||
+      const hiddenPre =
+        document.getElementById(`cm-hidden-pre-${sourceId}`) ||
         document.querySelector(`pre[data-cm-source="${sourceId}"]`);
       if (hiddenPre?.textContent) {
         content = hiddenPre.textContent.trim();
@@ -356,7 +510,7 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   }
 
   // Priority 3: Check for code child (for syntax-highlighted blocks, avoiding .function-block children)
-  if (!content) {
+  if (!content && typeof block.querySelector === 'function') {
     const codeChild = block.querySelector('code:not(.function-block code)');
     if (codeChild?.textContent) {
       content = codeChild.textContent.trim();
@@ -366,7 +520,6 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   // Priority 4: Use raw textContent but extract JSON objects directly
   if (!content) {
     const rawContent = block.textContent?.trim() || '';
-    // Use extractJSONObjects to get clean JSON from potentially polluted content
     const jsonObjects = extractJSONObjects(rawContent);
     if (jsonObjects.length > 0) {
       content = jsonObjects.join('\n');
@@ -380,6 +533,7 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
 
   const result: FunctionInfo = {
     hasFunctionCalls: false,
+    detectionStatus: content.length === 0 ? 'pending' : 'not_mcp',
     isComplete: false,
     hasInvoke: false,
     hasParameters: false,
@@ -389,57 +543,14 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     partialTagDetected: false,
   };
 
-  // Always log for debugging
   if (CONFIG.debug) {
     logger.debug('[JSON Parser] Checking element:', block.tagName, block.className);
     logger.debug('[JSON Parser] Content length:', content.length);
     logger.debug('[JSON Parser] Content preview:', content.substring(0, 200));
   }
 
-  // Enhanced quick check: must contain JSON-like patterns (lenient for streaming)
-  // Handle both single and double quotes for type field
-  const hasTypeField = /['"]?type['"]?\s*:/i.test(content) || content.includes('"type"') || content.includes("'type'");
-
-  // Accept partial matches during streaming (e.g., "function_ca" while typing "function_call")
-  // Enhanced to handle Unicode word boundaries
-  const hasFunctionCall =
-    content.includes('function_call') ||
-    (hasTypeField && /function_call_\w*/u.test(content)) ||
-    (hasTypeField && content.includes('function_ca')) || // Partial match
-    (hasTypeField && /function_call_start/u.test(content));
-
-  const hasParameter =
-    content.includes('"parameter"') ||
-    content.includes("'parameter'") ||
-    (hasTypeField && /\bparameter\b/u.test(content));
-
-  // Also check if it looks like start of JSON object with type field
-  const looksLikeJSONStart =
-    content.includes('{"type"') ||
-    content.includes('{ "type"') ||
-    content.includes("{'type'") ||
-    content.includes("{ 'type'");
-
-  if (CONFIG.debug) {
-    logger.debug('[JSON Parser] Pattern check:', {
-      hasTypeField,
-      hasFunctionCall,
-      hasParameter,
-      looksLikeJSONStart,
-      willProceed: hasTypeField && (hasFunctionCall || hasParameter || looksLikeJSONStart),
-    });
-  }
-
-  // Accept if it looks like JSON function call structure (lenient for streaming)
-  if (!(hasTypeField && (hasFunctionCall || hasParameter || looksLikeJSONStart))) {
-    if (CONFIG.debug) {
-      logger.debug('[JSON Parser] Quick check failed - not JSON function call');
-    }
+  if (!content || !content.includes('{')) {
     return result;
-  }
-
-  if (CONFIG.debug) {
-    logger.debug('[JSON Parser] Quick check passed - parsing JSON lines');
   }
 
   const state: JSONFunctionState = {
@@ -452,9 +563,10 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     lines: [],
   };
 
-  // Parse line by line - shared normalization (newline / single-line / pretty-printed)
   const lines = normalizeJSONLines(content);
   let hasPartialJSON = false;
+  let hasConfirmedPartialStart = false;
+  let hasPendingPartial = false;
 
   // Count starts vs ends so multi-group blocks report completion correctly.
   let startCount = 0;
@@ -463,12 +575,17 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   for (const line of lines) {
     const parsed = parseJSONLine(line);
     if (!parsed) {
-      // Check if line looks like incomplete JSON
-      const trimmed = line.trim();
-      if (trimmed.startsWith('{') && !trimmed.endsWith('}')) {
+      const cleaned = stripLocalizedPartialPrefix(line);
+      if (cleaned.startsWith('{') && !cleaned.endsWith('}')) {
         hasPartialJSON = true;
+        const partialStatus = classifyPartialJSONLine(cleaned);
+        if (partialStatus === 'confirmed_mcp') {
+          hasConfirmedPartialStart = true;
+        } else if (partialStatus === 'pending') {
+          hasPendingPartial = true;
+        }
         if (CONFIG.debug) {
-          logger.debug('[JSON Parser] Detected partial JSON line:', trimmed.substring(0, 50));
+          logger.debug('[JSON Parser] Detected partial JSON line:', cleaned.substring(0, 50), partialStatus);
         }
       }
       continue;
@@ -499,24 +616,31 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     }
   }
 
-  // Determine if this is a JSON function call
-  // Accept if we found a function start OR if we have partial JSON that looks like a function call
-  if (state.hasFunctionStart || (hasPartialJSON && looksLikeJSONStart)) {
+  if (state.hasFunctionStart || hasConfirmedPartialStart) {
     result.hasFunctionCalls = true;
+    result.detectionStatus = 'confirmed_mcp';
     result.detectedBlockType = 'json';
     result.hasInvoke = state.hasFunctionStart;
     result.hasParameters = state.parameterCount > 0;
     result.hasClosingTags = state.hasFunctionEnd;
-    // Multi-group aware: complete only once every started group has been closed.
-    result.isComplete = startCount > 0 && endCount >= startCount;
+    // Multi-group aware: complete only once every started group has been closed and no new start is streaming.
+    result.isComplete = startCount > 0 && endCount >= startCount && !hasConfirmedPartialStart;
     result.invokeName = state.functionName || undefined;
     result.textContent = state.description || undefined;
     result.partialTagDetected = hasPartialJSON;
+  } else if (hasPendingPartial) {
+    result.hasFunctionCalls = false;
+    result.detectionStatus = 'pending';
+    result.partialTagDetected = true;
+  } else {
+    result.hasFunctionCalls = false;
+    result.detectionStatus = 'not_mcp';
   }
 
   if (typeof window !== 'undefined' && (window as any).__DEBUG_JSON_PARSER) {
     logger.debug('[JSON Parser] Final result:', {
       hasFunctionCalls: result.hasFunctionCalls,
+      detectionStatus: result.detectionStatus,
       detectedBlockType: result.detectedBlockType,
       isComplete: result.isComplete,
       functionName: state.functionName,

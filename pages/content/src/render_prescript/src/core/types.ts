@@ -48,8 +48,11 @@ export interface Parameter {
 /**
  * Information about a function call detection
  */
+export type FunctionDetectionStatus = 'not_mcp' | 'pending' | 'confirmed_mcp';
+
 export interface FunctionInfo {
   hasFunctionCalls: boolean;
+  detectionStatus?: FunctionDetectionStatus;
   isComplete: boolean;
   hasInvoke: boolean;
   hasParameters: boolean;
