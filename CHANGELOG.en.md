@@ -5,10 +5,16 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a> &bull; <a href="CUSTOMIZATIONS.en.md">Technical customizations &amp; changelog</a>
+  <a href="README.md">Back to README</a> &bull; <a href="CUSTOMIZATIONS.en.md">Technical customizations &amp; changelog</a>
 </p>
 
 User-facing release history for **MCP SuperAssistant G**.
+
+### v0.3.2 (2026-12-15)
+
+- **No more freezing at "Run" on `google:search` or invented tool names.** On AI Studio (Playground & Build/Apps) and Gemini, unknown tool calls now fail fast locally with zero proxy calls, guide built-in search (such as `google:search`) back to the page's native search without resending full MCP instructions on Gemini, and stop after 2 automatic rounds per task to prevent loops; clicking **Run** manually still returns once across all three pages (including semi-auto mode), while disabled tools and `browser_*` stay strictly blocked. Large paginated MCP servers now also fetch all pages before updating the tool list, and background refreshes no longer interrupt running calls.
+- **No more fake spinning `unknown` cards on plain JSON or format drift.** Ordinary JSON snippets and drifted `{"type": "tool_call"}` / `{"tool": ..., "arguments": ...}` blocks no longer get turned into stuck `unknown` loading cards, and cut-off streams cleanly show a **Raw** toggle button with zero execution. Gemini format recovery now also handles `tool_call`, `arguments` / `params` / `parameters`, `{name, arguments}`, and Gemini Task-mode thinking headers and completion footers (still never executing raw JSON).
+- **Broader automated testing & English default README.** Added automated browser and Windows CI checks for the Tools panel, Custom Instructions import/export, mixed multi-server loops, and Windows WebCodex scripts, and made English the default repository `README.md` (with Chinese at [README.zh-CN.md](README.zh-CN.md)).
 
 ### v0.3.1 (2026-12-11)
 

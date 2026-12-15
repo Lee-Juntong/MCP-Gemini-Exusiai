@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">返回 README</a> &bull; <a href="CHANGELOG.md">用户版更新记录</a>
+  <a href="README.zh-CN.md">返回 README</a> &bull; <a href="CHANGELOG.md">用户版更新记录</a>
 </p>
 
 本仓库是基于 MCP SuperAssistant v0.7.3 的公开社区增强版本：
@@ -51,7 +51,22 @@ npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config scripts/crewdispatch-c
 
 ## 技术更新日志
 
-以下记录各版本的具体实现细节与故障根因分析。面向用户的简要更新说明见 [README.md](README.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+以下记录各版本的具体实现细节与故障根因分析。面向用户的简要更新说明见 [README.zh-CN.md](README.zh-CN.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
+### v0.3.2（2026-12-15）
+
+- **未知工具本地零 RPC 自愈、原子 `tools/list` 翻页与三端可信手动「运行」（Plan B）：**
+  - **原子 `tools/list` 翻页**：新增 `chrome-extension/src/mcpclient/plugins/listAllTools.ts`（`MAX_TOOLS_LIST_PAGES = 100`），接入 `SSEPlugin`、`StreamableHttpPlugin`、`WebSocketPlugin`。先原子收集全部页再发布，缺 `tools` 数组、非字符串 `nextCursor`、重复游标或超页均整体抛错，绝不发布半截列表；保持后台协议（`background/index.ts`、`McpClient.ts`、`packages/shared/`）与 `geminiRecoveryBudget.ts` 零改动。
+  - **目录信任 fail-closed 与心跳防误取消**：更新 `pages/content/src/utils/storage.ts`（`readToolEnablementStorage()` 区分读取失败与空记录）、`pages/content/src/stores/tool.store.ts`（`catalogListVerified` 默认 fail-closed 为 `false`、新增 `enablementLoadedOk`/`isRefreshingCatalog`/`catalogRevision`、`setAvailableTools()` 不再同步清空 `enabledTools` 消除周期刷新导致的误取消、加载中单工具开关暂存合并）、`pages/content/src/core/mcp-client.ts`（按 `inFlightToolsRevision` 约束单飞复用并丢弃过期响应、断连/切服即时撤销验证资格、提供 `createLocalUnknownToolError()`），并移除 `pages/content/src/hooks/useMcpCommunication.ts` 重复的 `toolActions.setAvailableTools()` 覆写，使 `McpClient` 成为目录验证状态的唯一写入源。
+  - **零依赖策略模块与三宿主门禁**：新增 `pages/content/src/render_prescript/src/recovery/unknownToolPolicy.ts`，集中实现 6 态分类 `classifyToolCallEligibility()`、`isUnknownCatalogReady()`、按 `chainKey`/`roundKey`/`holderId` 管理的 2 轮预算（同回复多张未知卡合批算 1 轮，仅新用户提问或非元真工具成功后通过 `captureUnknownRecoveryProgress()` 重置）及区分 `mode: 'auto' | 'manual'` 的一次性私有 `WeakMap` 交付凭据；接入 `aistudioTurnGate.ts`、`aistudioAppsTurnGate.ts`（50ms `'adapter-echo'` 抑制与 `autoExecute === true` fail-closed）、`aistudio-apps.ts`、`geminiTurnGate.ts`、`functionBlock.ts`、`components.ts` 与 `automation.service.ts`。进入 `localUnknownMode` 后物理不可落入 `mcpClient.callTool()`；禁用真工具、`browser_*`、`Disable All`、未验证目录、历史卡与合成 `.click()` 严格 0 RPC / 0 回传，ChatGPT 保持既有行为不受三宿主门禁影响。
+  - **三端可信手动「运行」与原生搜索专属处理**：严格校验 `event?.isTrusted === true`，在 Playground / Build Apps / Gemini 三端（含关闭 `Auto Execute`、开启 `Auto Insert` + `Auto Submit` 的半自动模式）经 `mode: 'manual'` 凭据零 RPC 回传 1 次且不消耗/不重置 2 轮自动预算；不合格非可信点击在 `components.ts` 产生任何取消副作用前直接拦截。更新 `metaTools.ts`（导出 `isNativeHostSearchToolName()`、仅列已启用工具、对 `google:search` 等输出原生搜索专属纠偏文案并优化通用兜底文案）及 `instructionGeneratorCompact.ts`（在 Gemini `< 3070` 预算内加入禁止将原生搜索包入 `jsonl` 规则：未开 RTK 时 Gemini 2,844 字符、AI Studio 2,622 字符）；`mcp-client.ts` 对命中的原生搜索报错不附加 `toolErrorMeta`，避免 Gemini 为 `google:search` 冗余重插完整指令或提前消耗 1 次补发额度，同时保留后续真实未知 MCP 工具的完整指令自愈。
+- **三态流式检测、误判加载卡回滚与 Gemini 格式漂移自愈扩展：**
+  - 升级 `jsonFunctionParser.ts` 与 `functionParser.ts` 为三态检测（`confirmed_mcp` / `pending` / `not_mcp`，仅顶层 `type: "function_call_start"` 确认建卡），消除普通 `{"type": ...}` JSON 与 `{"type": "tool_call"}` 漂移触发转圈 `unknown` 假卡片的问题。
+  - 在 `functionBlock.ts`、`streamObserver.ts` 与 `mutationObserver.ts` 中新增 `mcp:rollback-loading-block` 误判回滚并防止宿主重绘瞬时空文本误删活跃卡片；在 `stalledStreamHandler.ts` 与 `components.ts`（`addRawXmlToggle(..., preserveRaw)`）中将 `.raw-toggle` 挂载到 `.stalled-indicator` 内，使截断 MCP 流卡片零执行且可查看残缺原文、流恢复后自动清理。
+  - 扩展 `geminiShorthandRecovery.ts` 为支持多对象的字符串感知解析器（`parseGeminiShorthandBlock()`），覆盖 `tool` + `args`/`arguments`/`params`/`parameters`、`name` + `args`/`arguments` 以及 `type: "tool_call"`（可选字符串/数字 `id`），并导出单一真源前置过滤 `mightBeGeminiShorthandText()` 给 `mutationObserver.ts` 复用；在 `isGeminiShorthandOnlyResponse()` 非正文剔除列表中补充 `[data-test-id="status-footer"]`、`[data-test-id="status-container"][role="status"]`、`model-thoughts` 与 `[data-test-id*="thought" i]`，并继续对含禁用/未知工具的同回复阻止自动恢复、绝不直接执行裸 JSON。
+- **扩展 UI / 混合工具闭环 / Windows 启动脚本自动化覆盖与默认英文 README：**
+  - 新增 `scripts/dom-tests/available-tools.test.tsx`（10）、`instruction-manager.test.tsx`（6）、`hybrid-closed-loop.test.ts`（1）、`scripts/hybrid-tools/hybrid-tools.test.ts`、`scripts/webcodex/start-mcp-webcodex.windows.test.mjs`（10，含 `child-process-capture.mjs`）、`toolsListPagination.test.ts`（22）、`unknownToolPolicy.test.ts`（5）、`toolStoreUnknownCatalog.test.ts`（5）与 `geminiShorthandRecovery.test.ts`（5）；规范化 `generate-third-party-notices.test.ts` Windows CRLF 换行；在 `.github/workflows/release-zip.yml` 新增 `windows-launcher-verify` 门禁并在 `scripts/dom-tests/run.mjs` 补充 `__simTrusted` `onclick` 垫片。
+  - 将仓库默认首页 `README.md` 切换为英文，中文版迁移至 `README.zh-CN.md` 并同步更新全部根目录文档与 `docs/testing.md` 跨文档链接。
 
 ### v0.3.1（2026-12-11）
 
@@ -176,7 +191,7 @@ npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config scripts/crewdispatch-c
   - `packages/shared/lib/i18n/locales/zh-CN.ts`：更新 `instructions.useRtkDesc`，说明支持 `run_shell` 或 `run_process`。
   - `pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact.test.ts`：新增 4 组单测（42 -> 46），覆盖 `v0.5.1` `cli` 9 工具面、`v0.5.0` 回退、无前缀识别与非 WebCodex `run_shell` 隔离。
 - **安装、Windows `v0.5.1` 与 RTK 文档完善：**
-  - 拆分 [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md) / [BUILD_FROM_SOURCE.en.md](BUILD_FROM_SOURCE.en.md) 与 [RTK_GUIDE.md](RTK_GUIDE.md) / [RTK_GUIDE.en.md](RTK_GUIDE.en.md)，在 [README.md](README.md) / [README.en.md](README.en.md) 主推 Release `.zip` 预构建包（说明解压根目录即含 `manifest.json`、无 `dist/` 目录）并补充三自动选项 `> [!TIP]` 提示。
+  - 拆分 [BUILD_FROM_SOURCE.md](BUILD_FROM_SOURCE.md) / [BUILD_FROM_SOURCE.en.md](BUILD_FROM_SOURCE.en.md) 与 [RTK_GUIDE.md](RTK_GUIDE.md) / [RTK_GUIDE.en.md](RTK_GUIDE.en.md)，在 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md) 主推 Release `.zip` 预构建包（说明解压根目录即含 `manifest.json`、无 `dist/` 目录）并补充三自动选项 `> [!TIP]` 提示。
   - 更新 [WEBCODEX_WINDOWS.md](WEBCODEX_WINDOWS.md) / [WEBCODEX_WINDOWS.en.md](WEBCODEX_WINDOWS.en.md)（PowerShell 脚本自动从 `desktop-state.json` 读取 `runtime.server_url`）与 [WEBCODEX_MACOS.md](WEBCODEX_MACOS.md) / [WEBCODEX_MACOS.en.md](WEBCODEX_MACOS.en.md)（补充 GUI 启动时的 `~/.zshenv` `PATH` 导出说明）。
 
 ### v0.2.0（2026-11-27）

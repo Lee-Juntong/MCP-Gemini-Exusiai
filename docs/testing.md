@@ -14,7 +14,15 @@ pnpm test:dom
 pnpm test:linux-extension -- --zip <extension.zip> --chrome <chrome-binary>
 ```
 
-在 Chrome 开发者模式加载或重新加载本次构建的 `dist`，再刷新测试标签页。用测试会话和测试项目验证。确认侧栏已连接、所需工具已启用，并在测试页面分别打开 **Auto Execute**、**Auto Insert** 和 **Auto Submit**。设置和加载步骤见 [安装指南](../README.md#在-chrome-中安装)。
+本次补齐用例的定向入口（同样先构建工作区依赖）：
+
+```bash
+node scripts/dom-tests/run.mjs available-tools.test.tsx instruction-manager.test.tsx hybrid-closed-loop.test.ts
+node --test scripts/webcodex/start-mcp-webcodex.windows.test.mjs
+pnpm dlx tsx --test scripts/hybrid-tools/hybrid-tools.test.ts
+```
+
+在 Chrome 开发者模式加载或重新加载本次构建的 `dist`，再刷新测试标签页。用测试会话和测试项目验证。确认侧栏已连接、所需工具已启用，并在测试页面分别打开 **Auto Execute**、**Auto Insert** 和 **Auto Submit**。设置和加载步骤见 [安装指南](../README.zh-CN.md#在-chrome-中安装)。
 
 ## AI Studio 回归用例
 
@@ -73,7 +81,10 @@ pnpm test:linux-extension -- --zip <extension.zip> --chrome <chrome-binary>
 | v0.2.8 · Gemini 可信 400 分类与完整指令/简写自愈 | 仅在真实工具调用边界分类未知工具、`-32602` 与携带 `-32602` 的 Streamable HTTP `400`（排除 `browser_*`、无关 400 与文本启发式），经 `WeakMap` 私有授权在 Gemini 全自动下每条失败链最多补发一次完整指令；裸 `{"tool", "args"}` 简写块独立触发行内重试与条件自动补发，绝不执行裸 JSON。 | [后台错误分类单测]、[SDK 错误元数据单测]、[错误传播 DOM]、[Gemini DOM] 中的 `Gemini shorthand`、`unknown-tool batch merges`、`invalid-params result merges`、`unrelated 400`、`manual recovery` |
 | v0.2.9 · 120s 分层超时、`<system>` 防误折叠与 Gemini 多语言控件/气泡修复 | 单次调用 120s + 8s 探活 + 133s IPC 桥 + 138s 队列兜底，仅 `ipc_undelivered` 重试一次且超时/400 不误判断连；字面 `<system>` 与引用 `</function_result>` 不误折叠或截断；Gemini 控件按图标与输入容器作用域跨语种识别、保留多段草稿并末尾追加芯片，纯指令/提醒气泡去重并还原换行。 | [工具超时单测]、[桥接重试单测]、[错误传播 DOM]、[Gemini DOM] 中的 `mentioning <system>`、`non-EN/ZH locales`、`icon-based Stop`、`Quill <p>-split`、`Out-of-composer`、`nested wrapper`、`appends chip payload` |
 | v0.3.0 · Ubuntu / Linux Chrome 支持、独立启动脚本与双端发布 CI | Linux 独立启动脚本 `start-mcp-webcodex-linux.mjs`（与 Windows/macOS 共享脚本隔离）支持 XDG 配置发现、`lsof`/`ss -ltnp` 回环优先端口识别、`systemd --user` 安装与重装重启及 `~/.local/bin` PATH；本地 SSE MCP 验收工具加载真实发布 `.zip` 并按 Chromium 扩展 ID 匹配目标扩展；DOM 测试器适配 Linux 无沙箱参数与早退诊断；Release 工作流新增 `ubuntu-24.04` 验证门禁。 | [Linux 启动脚本单测]、[Linux 本地 SSE 服务单测]、[Linux 扩展验收脚本] |
+| v0.3.2 · 未知工具本地自愈、原子翻页、三态流式回滚与 Gemini 格式漂移恢复 | 三款 MCP 插件原子翻页收集完整 `tools/list`；三宿主（Playground / Build Apps / Gemini）对确认未知工具走本地零 RPC 自愈（同回复多卡合批 1 轮、每任务上限 2 轮，第 3 轮停在「▶ 运行」且支持严格 `event?.isTrusted === true` 可信手动运行与半自动模式，禁用真工具/`browser_*`/`Disable All`/历史卡/合成点击严格拦截；`google:search` 等原生搜索给出专属提示且不在 Gemini 触发完整指令补发）；`tool.store`/`mcp-client`/`useMcpCommunication` 统一由 `McpClient` 维护 fail-closed 目录信任；`confirmed_mcp` 三态流式检测与误判回滚、截断卡 `.raw-toggle` 查看原文；Gemini 简写恢复支持 `tool_call`、`arguments`/`params`/`parameters`、`{name, arguments}`、`status-footer` 与 `model-thoughts`（共享 `mightBeGeminiShorthandText` 前置过滤）。 | [翻页单测]、[未知工具策略单测]、[目录状态单测]、[元工具单测]、[提示词单测]、[JSONL 解析单测]、[Gemini 简写单测]、[Playground DOM] 中的 `Plan B:`、[Apps DOM] 中的 `Plan B Apps:`、[Gemini DOM] 中的 `Plan B Gemini:` / `tool_call` / `model-thoughts`、[ChatGPT DOM] 中的 `unknown tool local error`、[错误传播 DOM] 中的 `stale getAvailableTools` |
 | v0.3.1 · 普通 MCP Compact 分区修复（#13）、Tools 延迟可见性与 WebCodex 提示词隔离 | 投影核心总量 ≤25 时普通 MCP 全量直出，超预算时按服务器轮转与操作多样性（含 `camelCase`）分配，WebCodex/Browser 延迟工具不占普通预算；WebCodex ≤5 归普通分配且无白名单时保底选 5 个；Reminder 区分省略核心名与延迟工具；Tools 面板同源展示直出/延迟计数与角标；补充 PowerShell 单引号 here-string、≤60s 短超时动态 `timeout_secs` 提示与显式 `webcodex` 命名空间隔离。 | [提示词单测] 中的 `Issue #13`、`WebCodex 17 + filesystem 16`、`>25 ordinary tools`、`camelCase operation names`、`small WebCodex subsets`、`large non-whitelist WebCodex`、`reminder omits over-budget core names`、`summarizeCompactToolVisibility`、`short default timeout`、`non-WebCodex isolation`；[元工具单测]；`packages/shared/tests/i18n.test.ts` |
+| 2026-12-12 · custom 自动化覆盖补齐 | Tools 面板的 Compact 计数/延迟角标/勾选与 Full/Compact、搜索/分组投影保持同源；InstructionManager 的真实文件导入（禁用态、非法 JSON、缺字段、超大元数据、读取失败、同文件重选）与 Blob 导出/再导入；Windows 根目录计划任务的查询/注册/启动/卸载、运行中/排队冲突先于写入中止、dry-run 只提示、特殊字符路径不展开；本地混合 34 工具（16 filesystem + `commands.run_process` + 17 WebCodex）经生产提示词、`tool_lookup`/`get_tool_schema` 与 JSONL 解析执行核心工具和延迟工具各 1 次。 | [AvailableTools DOM]、[自定义指令管理 DOM]、[Windows 计划任务 CLI 单测]、[混合工具 MCP 集成] |
+| 2026-12-12 · 浏览器闭环与 Windows CI | 真实独立 MCP 服务进程 + AI Studio 生产 renderer/turn gate/automation/adapter 的浏览器闭环：真实 `tools/list` 驱动生产提示词，卡片执行 core 与 deferred，markers 在真实发送 transcript 与展开结果中各 1 次；禁用卡片被 AI Studio 启用门控跳过；历史重绘不重放；服务端审计 core/deferred 各 1、禁用 0。Windows 两种安装模式的 Running/Queued 非 dry-run 均在写配置前中止；生成的查询脚本由真实 PowerShell + mock cmdlet 执行并验证根目录过滤；新增 `windows-launcher-verify` CI 作业。 | [混合浏览器闭环]、[Windows 计划任务 CLI 单测]、[AvailableTools DOM] |
 
 [Gemini DOM]: ../scripts/dom-tests/gemini.test.ts
 [Playground DOM]: ../scripts/dom-tests/aistudio.test.ts
@@ -83,8 +94,12 @@ pnpm test:linux-extension -- --zip <extension.zip> --chrome <chrome-binary>
 [错误传播 DOM]: ../scripts/dom-tests/mcp-error-propagation.test.ts
 [导航单测]: ../pages/content/src/render_prescript/src/provenance/spaNavigation.test.ts
 [提示词单测]: ../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact.test.ts
+[翻页单测]: ../chrome-extension/src/mcpclient/plugins/toolsListPagination.test.ts
+[未知工具策略单测]: ../pages/content/src/render_prescript/src/recovery/unknownToolPolicy.test.ts
+[目录状态单测]: ../pages/content/src/stores/toolStoreUnknownCatalog.test.ts
 [元工具单测]: ../pages/content/src/core/metaTools.test.ts
 [JSONL 解析单测]: ../pages/content/src/render_prescript/src/parser/jsonFunctionParser.test.ts
+[Gemini 简写单测]: ../pages/content/src/render_prescript/src/recovery/geminiShorthandRecovery.test.ts
 [许可证单测]: ../scripts/licenses/generate-third-party-notices.test.ts
 [Manifest 单测]: ../chrome-extension/manifest.test.ts
 [遥测单测]: ../chrome-extension/utils/telemetry-core.test.ts
@@ -98,17 +113,64 @@ pnpm test:linux-extension -- --zip <extension.zip> --chrome <chrome-binary>
 [Linux 启动脚本单测]: ../scripts/webcodex/start-mcp-webcodex.linux.test.mjs
 [Linux 本地 SSE 服务单测]: ../scripts/linux-extension-test/mcp-sse-server.test.mjs
 [Linux 扩展验收脚本]: ../scripts/linux-extension-test/run.mjs
+[AvailableTools DOM]: ../scripts/dom-tests/available-tools.test.tsx
+[自定义指令管理 DOM]: ../scripts/dom-tests/instruction-manager.test.tsx
+[Windows 计划任务 CLI 单测]: ../scripts/webcodex/start-mcp-webcodex.windows.test.mjs
+[混合工具 MCP 集成]: ../scripts/hybrid-tools/hybrid-tools.test.ts
+[混合浏览器闭环]: ../scripts/dom-tests/hybrid-closed-loop.test.ts
 
 ## 验收记录
 
 记录提交或构建版本、Chrome 与系统版本、实际使用的工具和运行次数。分别记录构建、DOM 集成测试和实际网页的结果。尚未运行的项目标记为未验证。
+
+### v0.3.2（2026-12-15）
+
+- Windows 11 本机构建与自动化回归验证：
+  - 构建与类型检查：`pnpm build` 13/13 通过（`dist/manifest.json` 版本 `0.3.2`，`dist/THIRD_PARTY_NOTICES.txt` 含 22 个运行时包声明且通过 `generate-third-party-notices.test.ts` 5/5 字节一致性校验）；`pnpm type-check` 11/11 通过；禁改边界核查确认未改动 `chrome-extension/src/background/index.ts`、`chrome-extension/src/mcpclient/core/McpClient.ts`、`chrome-extension/src/mcpclient/index.ts`、`packages/shared/` 及 `geminiRecoveryBudget.ts`。
+  - Compact 字符预算实测（17 个 WebCodex 工具首轮提示词）：Gemini 口径未开启 RTK 为 **2,844** 字符（`< 3,070` 预算）、开启 RTK 为 **3,768** 字符；AI Studio 口径未开启 RTK 为 **2,622** 字符、开启 RTK 为 **3,546** 字符。
+  - 单元测试：`pnpm test:unit` **222 通过 / 0 失败 / 1 跳过**（Linux 专属 CLI 用例），覆盖 `toolsListPagination.test.ts`（22/22）、`unknownToolPolicy.test.ts`（5/5）、`toolStoreUnknownCatalog.test.ts`（5/5）、`metaTools.test.ts`（9/9）、`instructionGeneratorCompact.test.ts`、`jsonFunctionParser.test.ts`、`geminiShorthandRecovery.test.ts`（5/5）、`start-mcp-webcodex.windows.test.mjs`（10/10）、`hybrid-tools.test.ts`（1/1）及 `generate-third-party-notices.test.ts`（5/5）。
+  - 无头 Chrome DOM 集成测试：`pnpm test:dom` 9 个套件共 **181 / 181 全部通过**（`aistudio.test.ts` 22/22、`aistudio-apps.test.ts` 18/18、`gemini.test.ts` 100/100、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 11/11、`mcp-error-propagation.test.ts` 11/11、`available-tools.test.tsx` 10/10、`instruction-manager.test.tsx` 6/6、`hybrid-closed-loop.test.ts` 1/1）。
+- 实机 Chrome 网页验证（Windows 11 Chrome + WebCodex）：
+  - AI Studio（Playground / Build Apps）与 Gemini Web 实测通过：`google:search` 零 RPC 本地纠偏（且 Gemini 不再为原生搜索重插完整指令）、2 轮自动上限与第 3 轮停住/手动点击回传、禁用真工具拦截、跨心跳正常执行，以及 Gemini Task 模式 `{"tool":"webcodex.observe_jobs","arguments":{...}}` + `<model-thoughts>` + `status-footer` 格式恢复均已实机验证通过。
+- 显式接受的边界与尚未实测范围：
+  - 跨标签页并发切服/启停工具时的乱序响应与 Build / Apps 既有普通工具在途禁用边界保持原样；Gemini 同一回复拆分两个独立简写 `<pre>` 且生成中停止按钮提前消失的极罕见静态竞态暂不改动。
+  - GitHub Actions 云端 `macos-verify`、`ubuntu-verify` 与 `windows-launcher-verify` 将在推送 `custom` 分支与 `v0.3.2` 标签后自动触发验收。
+
+### 2026-12-12 · custom 自动化覆盖合入（`fix/unknown-tool-recovery-plan-b`，基线 `29660ce`）
+
+- 范围：从 `codex/custom-test-coverage` 合入新增 DOM / Node / tsx 用例及最小支撑改动（`mcp-sse-server.mjs` 的混合工具清单、`start-mcp-webcodex.mjs` 的导出与入口守卫、许可证测试的 CRLF 规范化、`release-zip.yml` 的 `windows-launcher-verify` 门禁），保留本工作区既有 Plan B 实现、测试与文档；未替换或重写既有 Plan B 验收记录。
+- 本工作区实测环境：Windows 11、Node 24.19.0、pnpm 9.15.1、Chrome 156.0.8078.47。
+- 新增边界（本工作区实跑）：
+  - `node scripts/dom-tests/run.mjs available-tools.test.tsx instruction-manager.test.tsx hybrid-closed-loop.test.ts`：17/17 通过（`available-tools` 10/10、`instruction-manager` 6/6、`hybrid-closed-loop` 1/1）。
+  - `node --test scripts/webcodex/start-mcp-webcodex.windows.test.mjs`：10/10 通过，0 跳过。
+  - `pnpm dlx tsx --test scripts/hybrid-tools/hybrid-tools.test.ts`：1/1 通过。
+- 既有 Plan B 边界（本工作区实跑）：`pnpm test:unit` 211 项，210 通过、1 跳过（Linux 专属 CLI 用例）、0 失败；`node scripts/dom-tests/run.mjs aistudio.test.ts aistudio-apps.test.ts gemini.test.ts gemini-navigation.test.ts chatgpt.test.ts mcp-error-propagation.test.ts` 151/151 通过。合入的许可证 CRLF 规范化使此前记录的 Windows CRLF fixture 失败消失，完整许可证正文断言保留。
+- 清理证据：DOM runner 结束后测试专用 Chrome 进程为 0；系统临时目录中无本次运行新建的 `mcp-sa-dom-<pid>-*` 或 `mcp-sa-linux-verify-*` 目录，仅保留既有历史目录。混合闭环的服务进程与临时目录由 runner 校验前缀后删除。
+- 本次合入后又独立复跑：`pnpm type-check` 11/11、`pnpm build` 13/13 通过；完整 `pnpm test:unit` 为 211 项（210 通过、1 个 Linux 专属用例跳过、0 失败），默认 DOM 套件为 168/168。
+- 未验证：真实线上 AI Studio / Gemini / ChatGPT 页面、打包 MV3 扩展下的混合工具集闭环、云端 CI 的 `windows-launcher-verify` 作业、真实系统计划任务安装。
+
+### Plan B 未知工具本地自愈（`fix/unknown-tool-recovery-plan-b`，基线 `29660ce` / `v0.3.1`，2026-12-12）
+
+- Windows 11 本机构建与自动化回归验证：
+  - 构建与类型检查：`pnpm build` 13/13 通过；`pnpm type-check` 11/11 通过；禁改边界核查确认未改动 `chrome-extension/src/background/index.ts`、`chrome-extension/src/mcpclient/core/McpClient.ts`、`chrome-extension/src/mcpclient/index.ts`、`packages/shared/` 及 `geminiRecoveryBudget.ts`。
+  - Compact 字符预算实测（17 个 WebCodex 工具首轮提示词）：Gemini 口径未开启 RTK 为 **2,844** 字符（`< 3,070` 预算）、开启 RTK 为 **3,768** 字符；AI Studio 口径未开启 RTK 为 **2,622** 字符（`< 3,070` 预算）、开启 RTK 为 **3,546** 字符；保留既有规则并新增禁止通过 JSONL 调用宿主原生工具（如 `google:search`）规则。
+  - 单元测试：`pnpm test:unit` 199/201 通过（1 项 Linux 专属跳过；新增 `toolsListPagination.test.ts` 22/22、`unknownToolPolicy.test.ts` 5/5、`toolStoreUnknownCatalog.test.ts` 5/5 及 `metaTools.test.ts` / `instructionGeneratorCompact.test.ts` 全部通过；唯一 1 项失败为 Windows worktree 检出 `scripts/licenses/upstream-licenses/cfworker__json-schema@4.1.6.LICENSE` 的 CRLF 换行差异导致 `generate-third-party-notices.test.ts` 字符比对失败，与本次改动无关）。
+  - 无头 Chrome DOM 集成测试（真实 `McpClient` + `contextBridge` 边界计数）：6 个套件共 **152/152** 全部通过（`aistudio.test.ts` 22/22、`aistudio-apps.test.ts` 18/18、`gemini.test.ts` 88/88、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 11/11、`mcp-error-propagation.test.ts` 11/11）。
+- 显式接受的边界：
+  - 跨标签页并发切服/启停工具时的乱序响应保持既有行为，不在本方案范围内引入跨标签全局分布式锁。
+  - Build / Apps 既有普通工具在途禁用边界保持原样，不重写 Build / Apps 正常已知工具的交付架构。
+- 待真人实机 Chrome 验证清单（尚未实机执行）：
+  - [ ] AI Studio Playground / Build Apps / Gemini 三端触发 `google:search` 或编造工具名时，确认 0 远端 RPC 自动本地纠偏并列出已启用工具（不泄漏禁用工具）。
+  - [ ] 连续编造未知工具达 2 轮后，第 3 轮停在「▶ 运行」；手动点击「▶ 运行」后本地报错回传 1 次，且第 4 轮若继续编造仍停在「▶ 运行」；关闭 `Auto Execute`（开启 `Auto Insert` + `Auto Submit`）时手动点「▶ 运行」同样回传 1 次。
+  - [ ] 保持连接超过 20 秒跨越多次心跳后，正常调用已启用工具不受目录重置影响，执行与回传 1 次。
+  - [ ] 主动断开 MCP 连接并重连后，断连期间不误触发未知工具自动恢复，重连拉齐完整工具列表后恢复自愈能力。
 
 ### v0.3.1（2026-12-11）
 
 - Windows 11 本机构建与自动化回归验证：
   - 构建与类型检查：`pnpm build` 13/13 通过（`dist/manifest.json` 版本 `0.3.1` / `v0.3.1`，`dist/THIRD_PARTY_NOTICES.txt` 包含 `.../tree/v0.3.1`）；`pnpm type-check` 11/11 通过。
   - 单元测试：提示词单测（`instructionGeneratorCompact.test.ts` 31/31）、`i18n.test.ts`（6/6）与 `metaTools.test.ts`（8/8）全部通过；独立探针复核 Issue #13（16 filesystem + 1 commands 共 17 工具全部直出，`2,763` 字符）、30 工具 `camelCase` 操作多样性分配与 3 工具 WebCodex 子集直出。
-  - 无头 Chrome DOM 回归：`pnpm test:dom` 144/144 全部通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 10/10）。
+  - 无头 Chrome DOM 回归：`pnpm test:dom` 144/144 全部通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 11/11）。
 - 用户实机验证：WebCodex 提示词相关改动已在 Windows 11 Chrome + WebCodex 日常长任务中持续使用验证。
 - 尚未实测范围：Issue #13 对应的真实 `server-filesystem` + `mcp-server-commands` 代理端到端网页对话闭环与新版 `AvailableTools.tsx` 侧栏角标样式目视检查（已由单测、类型检查、构建与静态审查覆盖），以及 GitHub Actions 云端 `macos-verify` / `ubuntu-verify` 发布门禁（推送与打标后自动触发）。
 
@@ -126,14 +188,14 @@ pnpm test:linux-extension -- --zip <extension.zip> --chrome <chrome-binary>
   - Linux 原生 Desktop 源码预览：因 WebCodex `v0.5.1` 尚无官方 Linux Desktop 安装包，按官方源码预览流程构建并启动（未修改 WebCodex 源码），确认项目页正常展示测试项目、Runner 与「已连接 Server」状态，且 Server 与 Runner 各仅运行 1 个进程；验收后全部测试进程与临时服务已清理。
 - Windows 11 本机 `v0.3.0` 构建与回归验证（Chrome，升级 `chrome-extension/package.json` 至 `0.3.0` 后执行）：
   - 构建：`pnpm build` 13/13 通过（`dist/manifest.json` 版本 `0.3.0` / `v0.3.0`，`dist/THIRD_PARTY_NOTICES.txt` 收录 22 个打包依赖并包含 `.../tree/v0.3.0`）；`pnpm type-check` 11/11 通过。
-  - 测试：`pnpm test:dom` 144/144 通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 10/10）；`pnpm test:unit` 150 通过、1 跳过（Linux CLI 集成按平台跳过）、1 失败（既有 `generate-third-party-notices.test.ts` 在 Windows `core.autocrlf=true` 检出 CRLF 时未对 `cfworker__json-schema@4.1.6.LICENSE` 做换行符归一化；新增 Linux 相关单测 11 项全部通过、1 项按平台跳过，LF 环境下 151 通过）。
+  - 测试：`pnpm test:dom` 144/144 通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 11/11）；`pnpm test:unit` 150 通过、1 跳过（Linux CLI 集成按平台跳过）、1 失败（既有 `generate-third-party-notices.test.ts` 在 Windows `core.autocrlf=true` 检出 CRLF 时未对 `cfworker__json-schema@4.1.6.LICENSE` 做换行符归一化；新增 Linux 相关单测 11 项全部通过、1 项按平台跳过，LF 环境下 151 通过）。
 - 尚未实测范围：GitHub Actions 云端 `macos-verify` / `ubuntu-verify` 与 Release 发布任务（待推送及打标后触发）、Linux 下登录态线上 AI Studio / Gemini / ChatGPT 网页聊天发送手测（DOM 测试使用真实无头 Chrome 与模拟页面 DOM，本次未改动对应生产行为）、真实系统重启、Linux Desktop 官方安装包安装/升级/回滚（官方尚无安装包）、Windows / macOS 完整应用流程复测、Firefox（暂不支持）及非 WebCodex MCP server。
 
 ### v0.2.9（2026-12-08）
 
 - 变更与验证记录：
   - 构建：`pnpm build` 13/13 通过（`dist/manifest.json` 版本 `0.2.9` / `v0.2.9`，`dist/THIRD_PARTY_NOTICES.txt` 收录 22 个打包依赖并包含 `.../tree/v0.2.9`）；`pnpm type-check` 11/11 通过。
-  - 测试：`pnpm test:unit` 140/140 通过（新增 `toolCallTimeout.test.ts` 与 `contextBridgeRetry.test.ts`）；`pnpm test:dom` 144/144 通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 10/10）。
+  - 测试：`pnpm test:unit` 140/140 通过（新增 `toolCallTimeout.test.ts` 与 `contextBridgeRetry.test.ts`）；`pnpm test:dom` 144/144 通过（`aistudio.test.ts` 19/19、`aistudio-apps.test.ts` 16/16、`gemini.test.ts` 87/87、`gemini-navigation.test.ts` 2/2、`chatgpt.test.ts` 10/10、`mcp-error-propagation.test.ts` 11/11）。
 - 用户实机 Chrome 验证（Windows 11 Chrome，配合本地 WebCodex + `@srbhptl39/mcp-superassistant-proxy@0.1.9`）：
   - Gemini 实测 70 秒慢命令（`webcodex.run_shell` 转后台 Job + `observe_jobs` 55s 等待 + 后续 `echo ok`），在 Service Worker 控制台抓包确认新版仅发送 **1 次** `observe_jobs`（不再在 30 秒触发重复发送），后续命令正常执行并回传。
   - Gemini 实测纯 MCP Instructions / Reminder 气泡恢复干净展示，不再重复渲染读屏前缀（`你说 ...` / `You said ...`）、合并段落换行或残留独立 `---` 分隔线。

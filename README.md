@@ -1,181 +1,181 @@
 # MCP SuperAssistant G
 
 <p align="center">
-  <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G 横幅" width="640">
+  <img src="chrome-extension/public/superassistant-banner.svg" alt="MCP SuperAssistant G banner" width="640">
 </p>
 
 <p align="center">
-  <strong>中文</strong> &bull; <a href="README.en.md">English</a>
+  <strong>English</strong> &bull; <a href="README.zh-CN.md">中文</a>
 </p>
 
 <p align="center">
-  把 Google AI Studio 与 Gemini 网页版订阅变成一个免 API 账单焦虑的本地 AI 编程助手——自动完成「多轮读码 / 搜码 → 改文件 → 跑构建与测试 → 回传结果」的完整闭环。
+  Turn your Google AI Studio and Gemini Web subscription into a hands-free local AI coding agent with zero API-billing anxiety—automatically looping through multi-turn read/search code → edit files → run builds/tests → feed results back.
 </p>
 
 <p align="center">
-  <a href="https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases"><strong>下载最新 Chrome 扩展（.zip）</strong></a>
+  <a href="https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases"><strong>Download latest Chrome extension (.zip)</strong></a>
   &nbsp;&bull;&nbsp;
-  <a href="#在-chrome-中安装">3 分钟快速上手</a>
+  <a href="#install-in-chrome">3-minute quick start</a>
   &nbsp;&bull;&nbsp;
-  <a href="#更新记录">更新记录</a>
+  <a href="#changelog">Changelog</a>
 </p>
 
-本项目支持并认可 LINUX DO 社区，感谢社区为开发者提供分享和交流的空间。 [LINUX DO 社区](https://linux.do/)
+This project supports and acknowledges the LINUX DO community. Thank you for giving developers a place to share their work and learn from one another. [LINUX DO](https://linux.do/)
 
-## 目录
+## Contents
 
-- [为什么选择 MCP SuperAssistant G](#为什么选择-mcp-superassistant-g)
-- [场景对比](#场景对比)
-- [在 Chrome 中安装](#在-chrome-中安装)
-  - [1. 下载预构建扩展包（推荐）](#1-下载预构建扩展包推荐)
-  - [2. 加载已解压的扩展](#2-加载已解压的扩展)
-  - [3. 连接 MCP 服务器](#3-连接-mcp-服务器)
-    - [与 WebCodex 配合使用](#与-webcodex-配合使用)
-  - [4. 试跑并更新](#4-试跑并更新)
-- [新功能与改进](#新功能与改进)
-- [相比原版修复了什么](#相比原版修复了什么)
-- [更新记录](#更新记录)
-- [已知问题](#已知问题)
-- [许可证](#许可证)
+- [Why MCP SuperAssistant G](#why-mcp-superassistant-g)
+- [Comparison](#comparison)
+- [Install in Chrome](#install-in-chrome)
+  - [1. Download the prebuilt extension (recommended)](#1-download-the-prebuilt-extension-recommended)
+  - [2. Load the unpacked extension](#2-load-the-unpacked-extension)
+  - [3. Connect an MCP server](#3-connect-an-mcp-server)
+    - [Connect WebCodex](#connect-webcodex)
+  - [4. Test and update](#4-test-and-update)
+- [New features and improvements](#new-features-and-improvements)
+- [Bug fixes](#bug-fixes)
+- [Changelog](#changelog)
+- [Known issues](#known-issues)
+- [License](#license)
 
-## 为什么选择 MCP SuperAssistant G
+## Why MCP SuperAssistant G
 
-**MCP SuperAssistant G** 是一款社区增强版 Chrome 扩展（基于 [原版 MCP SuperAssistant v0.7.3](https://github.com/srbhptl39/MCP-SuperAssistant/tree/v0.7.3)），把已有的大模型订阅直接接到本地项目上。三条核心价值：
+**MCP SuperAssistant G** is a community-enhanced Chrome extension (based on [MCP SuperAssistant v0.7.3](https://github.com/srbhptl39/MCP-SuperAssistant/tree/v0.7.3)) that plugs an existing model subscription straight into your local projects. Three core value pillars:
 
-1. **零 API 账单焦虑，直连顶级长上下文模型。** 复用 Google AI Studio 免费额度，或直接使用你已订阅的 Gemini 网页版额度，无需另行购买 API。内置 **Compact** 精简工具说明控制上下文，并可选开启 **RTK** 压缩冗长终端输出（对搜索、测试、构建等高噪声命令输出可显著减少上下文占用，见 [RTK_GUIDE.md](RTK_GUIDE.md)）。
-2. **为 Gemini 与 AI Studio 打磨的免手多轮闭环。** 支持并发与超过 60 秒的慢工具合批，修复跨轮重复调用与自动发送卡住，拦截历史对话回放，切换会话即隔离旧结果，并在输入框编辑草稿时立即中止自动发送。
-3. **零构建 `.zip` 安装，兼容任意 MCP 服务器。** 解压 `.zip` 后在 Chrome 直接加载，无需 Git 或 pnpm 源码构建；内置 Windows / macOS / Linux 启动脚本打通 WebCodex，同时兼容标准 MCP 服务器。
+1. **Zero API-bill anxiety with top long-context models.** Reuse the Google AI Studio free quota or your existing Gemini Web subscription with no separate API spend. Built-in **Compact** instructions keep context lean, and optional **RTK** compression trims verbose terminal output on noisy commands such as search, tests, and builds (see [RTK_GUIDE.en.md](RTK_GUIDE.en.md)).
+2. **A hands-free multi-turn loop hardened for Gemini & AI Studio.** Batches concurrent and slow (>60s) tool calls, fixes cross-turn repeated execution and stalled auto-submit, blocks historical replays, isolates results when switching chats, and aborts auto-submit while you edit the composer draft.
+3. **Zero-build `.zip` install that works with any MCP server.** Extract the `.zip` and load it in Chrome with no Git or pnpm source build; built-in Windows, macOS, and Linux launcher scripts wire up WebCodex, and any standard MCP server works too.
 
-## 场景对比
+## Comparison
 
-| 场景 / 体验 | 手动复制粘贴 | **MCP SuperAssistant G** |
+| Scenario / Experience | Manual copy-paste | **MCP SuperAssistant G** |
 | --- | --- | --- |
-| **多轮与并发工具调用** | 每步都要手动搬运，慢且易错 | 等齐本批工具（含 >60 秒慢调用）后合并发出一条结果，自动闭环 |
-| **刷新或浏览历史对话** | 完全依赖手动重发 | 拦截历史回放与旧卡重挂，切换会话即取消旧结果 |
-| **Token 与上下文成本** | 每轮重复发送完整指令 | Compact 精简指令 + 可选 RTK 压缩冗长命令输出 |
-| **本地化、AI Studio Build/Apps 与安装体验** | — | 中英双语界面、支持 AI Studio Build/Apps、下载 `.zip` 免构建加载 |
+| **Multi-turn & concurrent tool calls** | Hand-carry every step—slow and error-prone | Waits for the whole batch (incl. >60s calls) then sends one combined result, fully automatic |
+| **Reloading or browsing historical chats** | Rely entirely on manual re-sends | Blocks historical replays and remounted old cards; switching chats cancels stale results |
+| **Token & context cost** | Re-send full instructions every turn | Compact instructions + optional RTK compression for verbose CLI outputs |
+| **Localization, AI Studio Build/Apps & setup** | — | ZH/EN UI, AI Studio Build/Apps support, and a `.zip` you can load without building |
 
-## 在 Chrome 中安装
+## Install in Chrome
 
-### 1. 下载预构建扩展包（推荐）
+### 1. Download the prebuilt extension (recommended)
 
-1. 前往 [GitHub Releases](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases) 下载最新版本的 **`mcp-superassistant-g-vX.Y.Z-chrome.zip`**（Windows、macOS 与 Linux Chrome 共用同一份压缩包）。
-2. 将压缩包解压到一个**长期保留**的固定文件夹（例如 `mcp-superassistant-g/`，不要解压在随时会被清理的临时目录中）。
+1. Download the latest **`mcp-superassistant-g-vX.Y.Z-chrome.zip`** from [GitHub Releases](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases) (shared across Windows, macOS, and Linux Chrome).
+2. Extract the archive into a **permanent** folder (for example `mcp-superassistant-g/`, not a temporary folder that might be cleaned up).
 
 > [!NOTE]
-> **解压后没有 `dist/` 文件夹是正常的**：Release `.zip` 直接打包了构建产物本身，解压后的文件夹根目录就是 **`manifest.json`**（无需再找 `dist/` 子目录）。使用预构建包也**无需安装 Git 或 pnpm**；仅在需要通过 `npx` 启动本地 Proxy 时才需要 Node.js。
+> **There is no `dist/` subfolder after unzipping—this is intentional**: the Release `.zip` packages the built files directly at the archive root, so **`manifest.json`** sits right inside the extracted folder. You also **do not need Git or pnpm** for the prebuilt package; Node.js is only required if you launch the local proxy with `npx`.
 
-如果你希望跟随最新源码提交或自行修改打包，请见 **[从源码自行构建指南（BUILD_FROM_SOURCE.md）](BUILD_FROM_SOURCE.md)**。
+If you want to track the latest commits or build locally, see **[Build from Source Guide (BUILD_FROM_SOURCE.en.md)](BUILD_FROM_SOURCE.en.md)**.
 
-### 2. 加载已解压的扩展
+### 2. Load the unpacked extension
 
-1. 在 Chrome 地址栏打开 `chrome://extensions/`，打开右上角的 **开发者模式**。
-2. 如果已安装原版或其他同名构建，先停用它们，避免同一个网页有两套扩展脚本运行。
-3. 点击 **加载已解压的扩展程序**，选择直接包含 `manifest.json` 的目录：
-   - **使用 Release 预构建包**：直接选择刚才解压出来的文件夹本身；
-   - **从源码自行构建**：选择 `MCP-SuperAssistant-G/dist`。
-4. 打开 Gemini 或 Google AI Studio 的聊天页面。若标签页之前已经打开，刷新一下，再找输入框附近的 **MCP** 按钮或页面侧栏。
+1. Open `chrome://extensions/` and turn on **Developer mode**.
+2. If you have the upstream extension or another build installed, disable those copies to avoid running two content scripts on the same site.
+3. Click **Load unpacked** and select the directory that directly contains `manifest.json`:
+   - **Prebuilt Release zip**: select the extracted folder itself;
+   - **Built from source**: select `MCP-SuperAssistant-G/dist`.
+4. Open a Gemini or Google AI Studio chat. Refresh any chat tab that was already open and look for the **MCP** button near the composer or the sidebar.
 
-### 3. 连接 MCP 服务器
+### 3. Connect an MCP server
 
-如果已经有扩展可访问的 MCP 服务地址，直接在侧栏配置相应的连接类型和地址。有本地 `stdio` 工具，或希望把多个服务汇总成一个地址时，可以使用原版 MCP SuperAssistant Proxy。
+If you already have an MCP endpoint that the extension can reach, enter its transport type and URL in the sidebar. For local `stdio` tools or to expose multiple servers through one endpoint, use the upstream MCP SuperAssistant Proxy.
 
-1. 准备自己的 `mcp-config.json`，在 `mcpServers` 中填入工具提供方给出的服务器配置。
-2. 在该配置文件所在目录打开终端，运行下面的命令并保持代理运行。
+1. Prepare your own `mcp-config.json` with the server entries supplied by your tools in `mcpServers`.
+2. In a terminal in the same directory as that config, run this command and leave the proxy running.
 
    ```bash
    npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config ./mcp-config.json --outputTransport sse --port 3006
    ```
 
-3. 打开扩展侧栏的连接设置，连接类型选 **SSE**，**Server URI** 填 `http://localhost:3006/sse`，然后点击 **Connect**。显示 **Connected** 后，到 **Tools** 确认所需工具可见且已启用。
+3. Open the extension sidebar's connection settings. Choose **SSE**, enter `http://localhost:3006/sse` as **Server URI**, and click **Connect**. Once it says **Connected**, check the **Tools** tab to see that the tools you need are enabled.
 
-如果需要代理的服务器配置示例或其它传输方式，可参照 [原版代理连接指南](https://github.com/srbhptl39/MCP-SuperAssistant/tree/v0.7.3#connecting-to-local-proxy-server)。
+See the [upstream proxy guide](https://github.com/srbhptl39/MCP-SuperAssistant/tree/v0.7.3#connecting-to-local-proxy-server) for example server configurations and other transports.
 
-#### 与 WebCodex 配合使用
+#### Connect WebCodex
 
-[WebCodex](https://github.com/yyjeqhc/webcodex)（Windows 实测 [v0.5.0](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.0) 并兼容 [v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)，macOS 与 Ubuntu 24.04 x86_64 实测 [v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)）可以把本机代码目录封装为「读文件 / 搜代码 / 执行终端命令」等 MCP 工具，使网页端的 Gemini 或 AI Studio 能够直接查看和修改本地项目。
+[WebCodex](https://github.com/yyjeqhc/webcodex) ([v0.5.0](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.0) tested on Windows and compatible with [v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1); [v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1) tested on macOS and Ubuntu 24.04 x86_64) exposes your local project folders as MCP tools (reading files, searching code, running shell commands) so web chats like Gemini and Google AI Studio can work directly with your local codebase.
 
-整体连接链路如下（本地 Proxy 负责把本扩展使用的 SSE 协议桥接到 WebCodex 的 `/mcp` 接口）：
+The connection chain looks like this (the local proxy bridges SSE for the extension to WebCodex's `/mcp` Streamable HTTP endpoint):
 
 ```text
-网页 AI（Gemini / AI Studio） ←→ 本浏览器扩展 ←→ 本地 Proxy（SSE） ←→ WebCodex（本地项目）
+Web AI (Gemini / AI Studio) ←→ Browser Extension ←→ Local Proxy (SSE) ←→ WebCodex (Local Projects)
 ```
 
-**通用前置条件**：在本地完成 WebCodex（Desktop 或服务端与 Runner）的登录与项目目录配置，并确认 Runner 处于 **已连接** 状态。随后按操作系统查阅对应指南：
+**Prerequisites**: Sign in to WebCodex (Desktop, or Server and Runner on Linux), configure the project folder(s) you want the AI to access, and confirm the Runner shows **Connected**. Then pick your OS guide below:
 
-- **[macOS 接入指南（WEBCODEX_MACOS.md）](WEBCODEX_MACOS.md)** — 两行命令接入共享跨平台脚本与 `launchd` 无界面 CLI + Proxy 开机自启，并附轻量 Desktop、手动配置与进阶参数。
-- **[Windows 接入指南（WEBCODEX_WINDOWS.md）](WEBCODEX_WINDOWS.md)** — 两行命令接入共享跨平台脚本与无界面 CLI + Proxy 开机自启（省约 480 MB 内存），并附轻量 Desktop、手动配置与进阶参数。
-- **[Linux 接入指南（WEBCODEX_LINUX.md）](WEBCODEX_LINUX.md)** — 面向 Linux 的独立 `systemd --user` 启动脚本（`start-mcp-webcodex-linux.mjs`）；官方 `v0.5.1` 提供 Linux 运行时归档，暂未发布 Linux Desktop 安装包。
-- **[RTK 输出压缩配置指南（RTK_GUIDE.md）](RTK_GUIDE.md)** — 3 步完成 Windows / macOS / Linux RTK 安装、开启扩展开关与查看省流统计（兼容 `v0.5.0` / `v0.5.1`，可与本机 Codex CLI 共用统计库）。
+- **[macOS Guide (WEBCODEX_MACOS.en.md)](WEBCODEX_MACOS.en.md)** — two-line setup using the shared cross-platform script with `launchd` headless CLI + Proxy auto-start, plus Desktop, manual, and advanced options.
+- **[Windows Guide (WEBCODEX_WINDOWS.en.md)](WEBCODEX_WINDOWS.en.md)** — two-line setup using the shared cross-platform script with headless CLI + Proxy auto-start (saves ~480 MB RAM), plus Desktop, manual, and advanced options.
+- **[Linux Guide (WEBCODEX_LINUX.en.md)](WEBCODEX_LINUX.en.md)** — standalone `systemd --user` launcher (`start-mcp-webcodex-linux.mjs`) for Linux; WebCodex `v0.5.1` ships an official Linux runtime archive with no official Linux Desktop installer yet.
+- **[RTK Output Compression Guide (RTK_GUIDE.en.md)](RTK_GUIDE.en.md)** — 3-step setup for Windows, macOS, and Linux, sidebar toggle walkthrough, and savings verification (`v0.5.0` / `v0.5.1`, shares stats with Codex CLI).
 
-Proxy 启动后，在扩展侧栏连接设置中选 **SSE**、**Server URI** 填 `http://localhost:3006/sse` 点击 **Connect**，并在 **Tools** 标签页确认 WebCodex 工具已启用即可开始使用。
+Once the proxy is running, choose **SSE** in the extension sidebar's connection settings, enter `http://localhost:3006/sse` as **Server URI**, click **Connect**, and verify the WebCodex tools in the **Tools** tab.
 
-### 4. 试跑并更新
+### 4. Test and update
 
-- 在聊天输入框旁打开 **MCP** 菜单，点 **Insert** 加入 MCP Instructions，再输入一条只读测试请求一起发送（接 WebCodex 时可直接发「列出我的 WebCodex 项目」验证 `list_projects`）。模型生成工具卡片后，先手动点 **Run** 验证。
+- Open the **MCP** menu by the composer, click **Insert** to add MCP Instructions, and send them with a read-only test request (with WebCodex, ask it to list your projects to verify `list_projects`). When the model produces a tool card, click **Run** to test it manually before enabling any automatic execution, insertion, or submission.
 
 > [!TIP]
-> **体验最佳建议**：验证首次工具调用正常后，推荐同时开启 **自动执行**、**自动插入**、**自动发送** 三个自动选项，实现多轮工具调用自动闭环，整体体验最佳。
+> **Best experience**: Once your first tool call succeeds, turning on all three auto options (**Auto Execute**, **Auto Insert**, and **Auto Submit**) gives the smoothest end-to-end multi-turn workflow.
 
-- 更新时：
-  - **使用 Release 预构建包**：下载新版 `.zip` 覆盖解压到同一固定目录，回到 `chrome://extensions/` 点击本扩展的 **重新加载**，再刷新已打开的聊天页。
-  - **从源码构建**：见 [更新源码并重新构建](BUILD_FROM_SOURCE.md#更新源码并重新构建)。
-  - 遇到 `Extension context is invalid` 时，同样需要刷新聊天页重新注入扩展脚本。
+- To update:
+  - **Prebuilt Release zip**: download the newer `.zip`, extract it over the same folder, click **Reload** for this extension in `chrome://extensions/`, and refresh open chat tabs.
+  - **Built from source**: see [Update and rebuild](BUILD_FROM_SOURCE.en.md#update-and-rebuild).
+  - If you see `Extension context is invalid`, refresh the chat tab to load the current content script.
 
-## 新功能与改进
+## New features and improvements
 
-- **WebCodex 深度适配、RTK 省流开关与多平台启动脚本。** 内置 WebCodex（`v0.5.0` / `v0.5.1`）文件搜索、读取、编辑与多行脚本规则；侧栏可选开启 **Instructions → Use RTK with WebCodex**，按需压缩搜索、测试、构建等冗长命令输出以减少上下文占用（见 [RTK_GUIDE.md](RTK_GUIDE.md)）；提供 Windows / macOS 共享启动脚本、Linux 独立 `systemd --user` 脚本与分系统接入指南。
-- **支持 Google AI Studio Build / Apps。** 新增 `/app/apps` 与 `/apps/<id>` 工作区支持，可在左侧对话栏完成多轮自动工具闭环与结果折叠，不影响右侧代码编辑器。
-- **自定义指令跨站点持久化与导入 / 导出。** 自定义指令改由后台服务统一串行持久化到扩展本地存储（`chrome.storage.local`），首次启动自动迁移各站点旧配置并在 Gemini、AI Studio 等多标签页间实时同步，清理站点数据或原地重载扩展均不丢失；侧边栏 **Instructions** 卡片底部同时提供 JSON 导出与 `.json`/`.txt`/`.md` 导入。
-- **Gemini 工具报错与裸 JSON 简写块的完整指令自愈。** 覆盖两条独立触发入口，共用每条失败链最多 1 次自动补发完整 MCP 指令的恢复机制（绝不直接执行裸 JSON）：① 在工具调用边界对未知工具、JSON-RPC `-32602` 及 Streamable HTTP `400` 参数校验失败做可信分类，全自动模式下随错误结果自动附带完整指令，否则在失败卡片下方提供行内手动恢复按钮；② Gemini 直接输出裸 `{"tool", "args"}` 简写代码块时（与是否报过 400 无关），立刻提供行内「按 MCP 格式重试」按钮，且在已有自动工具结果回传且全自动开启时自动补发一次完整指令。
-- **简体中文 / 英文双语界面。** 默认跟随浏览器语言自动切换，也可在侧栏设置或扩展选项页随时手动切换并跨标签页实时生效（发给 AI 的工具说明仍保持英文）。
-- **悬浮菜单新增「规则提醒（Remind）」。** 长对话里模型忘记工具调用格式时，点一下即可插入轻量提醒芯片随草稿合并发出，不必重发整份工具说明（并移除了少用的 Tabs 按钮）。
-- **大幅精简的 Compact 工具说明与本地容错。** 首轮只直出常用核心工具与必填参数，其余按需查询；兼容带前缀的元工具调用，遇到模型编造的不存在工具名时本地即时拦截自纠；「全部禁用」工具后会同步阻止元工具自动执行。
-- **开箱即用的跨平台预构建包与多系统验证。** GitHub Releases 自动构建发布覆盖 Windows、macOS 与 Linux Chrome 的 `.zip` 扩展包（免源码编译），接入 macOS 与 Ubuntu 24.04 双端 CI 验证（含打包 `.zip` 加载与本地 SSE MCP 校验），并适配 macOS `Cmd+Enter` 发送。
-- **CrewDispatch 按需代理配置与全新图标横幅。** CrewDispatch 默认关闭，有需要时可通过配置生成器按需启用（[配置指南](CUSTOMIZATIONS.md#crewdispatch-opt-in-proxy-configuration)）；更新扩展图标与侧栏横幅并移除站外跳转。
+- **Deep WebCodex integration, RTK output compression & multi-OS launchers.** Built-in guidance for WebCodex (`v0.5.0` / `v0.5.1`) search, batched range reads, edits, and multiline scripts; an optional **Instructions → Use RTK with WebCodex** sidebar toggle trims verbose CLI output on noisy commands such as search, tests, and builds (see [RTK_GUIDE.en.md](RTK_GUIDE.en.md)); and shared Windows/macOS plus standalone Linux `systemd --user` launcher scripts with dedicated setup guides.
+- **Support for Google AI Studio Build / Apps.** Added `/app/apps` and `/apps/<id>` workspace support with multi-turn automatic tool loops and collapsible result bubbles in the left chat pane without touching the code editor.
+- **Cross-site Custom Instructions persistence & Import/Export.** Custom Instructions are serialized through the background service worker into extension local storage (`chrome.storage.local`), automatically migrating legacy per-site entries once on startup, syncing live across tabs (such as Gemini and AI Studio), and surviving site-data clears or in-place extension reloads; the sidebar **Instructions** card also adds JSON export and `.json`/`.txt`/`.md` import.
+- **Automatic self-healing for unknown tools & Gemini format drift.** When a model wraps a built-in search (like `google:search`) or an invented tool name in MCP JSONL on AI Studio or Gemini, the extension immediately replies locally with valid enabled tools (up to 2 automatic rounds per task, zero proxy calls) instead of stalling at **Run**, and clicking **Run** manually works consistently across all three surfaces. On Gemini, drifted bare JSON / `tool_call` blocks (`args`, `arguments`, `params`, or `parameters`) and HTTP 400 (`-32602`) validation errors also recover cleanly without ever executing raw JSON directly.
+- **Simplified Chinese & English UI.** Automatically follows your browser language by default and can be switched anytime in Sidebar **Settings** or Options with instant cross-tab sync (tool instructions sent to AI stay in English).
+- **Lightweight `Remind` action in the hover menu.** When long chats cause formatting drift, insert a compact reminder chip that merges with your draft instead of re-sending full instructions (and removed the rarely used Tabs button).
+- **Leaner Compact tool instructions & local self-correction.** Sends only core tools and required arguments upfront with on-demand discovery for the rest; normalizes prefixed meta-tools, intercepts hallucinated tool names locally with valid alternatives, and blocks meta-tool automation when all tools are disabled.
+- **Ready-to-load cross-platform builds & multi-OS verification.** GitHub Actions builds and publishes cross-platform Chrome extension `.zip` packages for Windows, macOS, and Linux (no source build required), runs both macOS and Ubuntu 24.04 CI verification (including packaged `.zip` loading against a local SSE MCP server), and supports macOS `Cmd+Enter` submission.
+- **Opt-in CrewDispatch proxy setup & refreshed icons/banner.** CrewDispatch defaults to off and can be enabled via the config generator when needed ([CrewDispatch setup](CUSTOMIZATIONS.en.md#crewdispatch-opt-in-proxy-configuration)), alongside updated MCP icons and a clean sidebar banner without external links.
 
-## 相比原版修复了什么
+## Bug fixes
 
 <details>
-<summary>展开查看完整修复清单（5 项）</summary>
+<summary>Expand the full fix list (5 items)</summary>
 
-- **自动执行不再频繁卡在「运行」或重复执行。** 修复 Gemini 同会话跨轮复用相同命令 / `call_id`、连续发送相同提示词（如「继续」）、点击「重新生成」时停在「运行」，以及 AI Studio 新对话首轮、长思考或工具卡先于用户消息出现时卡住的问题；等待期间手动点「运行」也不会再重跑第二次。
-- **多工具并发合批与自动发送更稳，不再抢跑或漏发。** 同一条回复里的多个工具调用不再卡转圈或被提前拆单，会等齐本批全部工具（含超过 60 秒的慢调用）且等模型停止生成后再合并发出一条结果；同时去掉 Auto Submit 的重复延时等待。
-- **历史对话防回放、跨会话隔离与草稿保护。** 刷新或打开 Gemini / AI Studio 历史对话时旧工具卡不再自动重跑（仍可手动点击 **运行**）；工具运行或等待发送期间切换会话会立即取消旧结果、绝不串页，在输入框编辑草稿也会立即中止自动发送；新对话首次分配正式链接或仅开关侧栏时正常回传。
-- **手动发送合并指令、多语言控件识别、快捷键与输入框排版修复。** 修复 Gemini 原生发送/回车与 AI Studio `Ctrl+Enter`（及 macOS `Cmd+Enter`）漏带 MCP Instructions 的问题，默认模式下普通 `Enter` 保持换行；Gemini 的发送/停止按钮改为优先按图标语义与输入框作用域识别，兼容日语/法语等非中英文界面并避免误匹配弹窗或侧栏图标；多段草稿保留换行且芯片追加到末尾段落之后，不再插进段落中间或挤占光标；`/usage` 用量页自动暂停侧栏。
-- **分层超时防重发、报错识别、流式提示与卡片显示更可靠。** 工具调用支持分层超时（单次最长 120 秒、健康探活 8 秒、IPC 桥 133 秒、队列兜底 138 秒），不再因 30 秒 IPC 超时盲目重发慢命令或把单次超时/400 误判成断连，超时错误会携带等待时长并提示模型重试前先查状态；保留服务端 400 参数校验原文并修复长脚本转义损坏；流式输出中断时及时停转圈，短暂卡顿恢复后自动撤下橙色中断提示；修复工具输出或普通提示词含字面 `<system>` 误折叠为 MCP 上下文，以及 Gemini 指令/提醒/结果气泡展开重复显示、丢失换行、残留 `---`、`Remind` 误折叠为空白卡片和深色背景下文字看不清的问题。
+- **Auto-execution no longer stalls at "Run" or triggers twice.** Fixed Gemini stalling at "Run" when reusing identical commands/`call_id`s across turns, sending repeated prompts (such as "Continue"), clicking **Redo**, or mounting cards before user bubbles—plus AI Studio stalls on first new-chat turns, long thinking phases, or late user-turn text; clicking **Run** manually while waiting no longer executes a second time.
+- **Reliable multi-tool batching and auto-submit without premature sends or missed calls.** Concurrent calls in a single reply no longer freeze on a spinner or split prematurely; auto-submit waits for every active tool in the batch (including slow >60s calls) and waits for model generation to finish before sending one combined reply, with the duplicate Auto Submit delay removed.
+- **Historical replay protection, cross-chat isolation, and draft safety.** Reloading or reopening historical Gemini / AI Studio chats never auto-runs old cards (manual **Run** still works); switching conversations while tools run or await delivery immediately cancels stale results so nothing leaks across chats; editing the composer draft aborts auto-submit; and legitimate first-turn formal ID assignments or sidebar toggles preserve delivery.
+- **Manual instruction merging, locale-agnostic Gemini controls, shortcuts, and composer layout fixes.** Native Gemini Send/`Enter` and AI Studio `Ctrl+Enter` (plus macOS `Cmd+Enter`) now merge pending MCP Instructions while keeping plain `Enter` as a newline in default mode; Gemini Send/Stop detection now relies on icon semantics and strict composer scoping so non-English locales (such as Japanese or French) work reliably without matching sidebar or dialog icons; multiline drafts preserve line breaks and append chips after the trailing paragraph instead of between paragraphs or crushing the cursor; and the sidebar hides cleanly on Gemini `/usage` pages.
+- **Layered 120s timeouts, accurate error handling, stream banners, and cleaner bubble rendering.** Tool calls use layered timeouts (120s SDK call, 8s health ping, 133s IPC bridge, 138s queue guard) so slow calls are no longer resent after 30s or mistaken for disconnects, and timeout errors report waited duration and instruct the model to check status/output before retrying; structured server 400 validation schemas stay verbatim and parser unescaping preserves regex/newline escapes; interrupted calls clear their spinner and auto-clear the orange abrupt-stream warning once recovered; literal `<system>` tags in tool output or user prompts no longer mis-fold as MCP context; and Gemini instructions, reminder, and result bubbles no longer duplicate screen-reader prefixes, collapse line breaks, leave dangling `---` dividers, collapse **Remind** into empty cards, or lose contrast on dark surfaces.
 
 </details>
 
-## 更新记录
+## Changelog
 
-### v0.3.1（2026-12-11）
+### v0.3.2 (2026-12-15)
 
-- **修复普通 MCP 工具在 Compact 模式下被过度折叠的问题（#13）。** 首轮核心工具总数不超过 25 个时，普通 MCP 服务器的工具将全部直出并附带必填参数签名，避免写入、编辑、搜索等常用工具被截断而额外消耗 `tool_lookup` 轮次；超出 25 个时按服务器轮转分配名额，并优先保留不同操作类型的工具。
-- **Tools 面板新增 Compact 直出与延迟状态提示。** 在 Compact 模式下显示当前直出与延迟加载的工具数量，并为已启用但延迟的工具标注 `延迟` / `Deferred` 角标，同时说明延迟工具仍保持启用、可按需加载参数。
-- **完善 WebCodex 提示词与命名空间隔离。** 明确 Windows 默认 PowerShell 下使用单引号 here-string（结束符顶格）写文件或管道执行；当 `run_shell` 默认超时不超过 60 秒时动态提示传入更大的 `timeout_secs`；收紧无前缀服务识别与显式 `webcodex` 命名空间隔离，避免普通 MCP 被误套用 WebCodex 或 RTK 规则。
-- **优化长对话 Reminder 的裁剪文案。** 当 `Remind` 因字符上限省略部分核心工具名称时，明确提示这些工具仍在首轮指令中、可直接调用，不再误标为需经 `tool_lookup` 查找的延迟工具。
+- **No more freezing at "Run" on `google:search` or invented tool names.** On AI Studio (Playground & Build/Apps) and Gemini, unknown tool calls now fail fast locally with zero proxy calls, guide built-in search (such as `google:search`) back to the page's native search without resending full MCP instructions on Gemini, and stop after 2 automatic rounds per task to prevent loops; clicking **Run** manually still returns once across all three pages (including semi-auto mode), while disabled tools and `browser_*` stay strictly blocked. Large paginated MCP servers now also fetch all pages before updating the tool list, and background refreshes no longer interrupt running calls.
+- **No more fake spinning `unknown` cards on plain JSON or format drift.** Ordinary JSON snippets and drifted `{"type": "tool_call"}` / `{"tool": ..., "arguments": ...}` blocks no longer get turned into stuck `unknown` loading cards, and cut-off streams cleanly show a **Raw** toggle button with zero execution. Gemini format recovery now also handles `tool_call`, `arguments` / `params` / `parameters`, `{name, arguments}`, and Gemini Task-mode thinking headers and completion footers (still never executing raw JSON).
+- **Broader automated testing & English default README.** Added automated browser and Windows CI checks for the Tools panel, Custom Instructions import/export, mixed multi-server loops, and Windows WebCodex scripts, and made English the default repository `README.md` (with Chinese at [README.zh-CN.md](README.zh-CN.md)).
 
-### v0.3.0（2026-12-10）
+### v0.3.1 (2026-12-11)
 
-- **新增 Ubuntu / Linux Chrome 支持与双端发布验证。** 预构建 `.zip` 现已覆盖 Windows、macOS 与 Linux Chrome；新增本地 Linux 扩展验收工具（`pnpm test:linux-extension`），可在真实 Linux Chrome 中加载发布 `.zip` 并通过本地 SSE MCP 服务验证连接与工具调用。GitHub Actions 同步新增 `ubuntu-24.04` 验证任务（执行构建、类型检查、单元测试、无头 Chrome DOM 回归与发布 `.zip` 端到端校验），发布 Release 需同时通过 macOS 与 Ubuntu 验证。
-- **新增 Linux 独立 WebCodex 启动脚本与中英文接入指南。** 新增 Linux 专用脚本 `scripts/webcodex/start-mcp-webcodex-linux.mjs`（与 Windows / macOS 共用的 `start-mcp-webcodex.mjs` 保持隔离），支持 XDG 配置发现、`lsof` / `ss -ltnp` 端口探测以及 `systemd --user` 无界面开机自启（重装自动执行 `daemon-reload`、`enable` 与 `restart`，服务 `PATH` 默认包含 `~/.local/bin` 便于调用 RTK）；同步新增 [WEBCODEX_LINUX.md](WEBCODEX_LINUX.md) 与 [WEBCODEX_LINUX.en.md](WEBCODEX_LINUX.en.md)，并明确说明 WebCodex `v0.5.1` 目前仅提供官方 Linux 运行时归档、暂未发布 Linux Desktop 安装包。
-- **改进 Linux 无头 Chrome DOM 测试兼容性。** `scripts/dom-tests/run.mjs` 在 Linux CI 或设置 `CHROME_NO_SANDBOX=1` 时自动附加所需启动参数，并在浏览器提前异常退出时输出 stderr 诊断信息。
+- **Fixed overly aggressive Compact deferral for ordinary MCP servers (#13).** Ordinary MCP tools are now listed directly with required parameter signatures whenever the projected core total is 25 or fewer, preventing write, edit, and search tools from being hidden behind extra `tool_lookup` rounds; above 25, slots are distributed across servers by round-robin while prioritizing diverse operation types.
+- **Added Compact visibility counts and badges in the Tools panel.** In Compact mode, the Tools panel shows direct versus deferred tool counts and marks enabled deferred tools with a `Deferred` badge, clarifying that deferred tools stay enabled and load schemas on demand.
+- **Improved WebCodex prompt guidance and namespace isolation.** Clarified Windows default PowerShell single-quoted here-string usage (with a column-0 closing delimiter), added dynamic `timeout_secs` guidance when `run_shell` defaults to 60s or less, and tightened unqualified-server matching and explicit `webcodex` namespace isolation so ordinary MCP servers are not misclassified for WebCodex or RTK rules.
+- **Clarified length-trimmed core tool notices in mid-chat reminders.** When `Remind` omits core tool names to fit its character budget, it now notes that those tools remain in the initial prompt rather than labeling them as deferred `tool_lookup` tools.
 
-> 更早版本的更新说明见 [完整更新记录（CHANGELOG.md）](CHANGELOG.md)，深度定制说明见 [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md)。
+> For earlier releases, see the [full changelog (CHANGELOG.en.md)](CHANGELOG.en.md); for deep customization, see [CUSTOMIZATIONS.en.md](CUSTOMIZATIONS.en.md).
 
-## 已知问题
+## Known issues
 
-- **Gemini 长对话中可能忘记调用规则。** 若 Gemini 直接输出裸 `{"tool", "args"}` 简写块（无论是否报过 400），卡片下方会立即出现「按 MCP 格式重试」按钮（在已有自动工具结果回传且全自动开启时自动补发一次完整 MCP 指令）；若触发未知工具或 HTTP 400（`-32602`）参数报错，同样支持自动补发一次或点击行内手动恢复按钮。若模型彻底不再尝试调用工具，可先在 **MCP** 悬浮菜单点 **规则提醒**（**Remind**）轻量纠偏，或在很长的对话里直接点 **直接插入** 重发完整规则（多约 1k+ token，但常比多轮反查参数更省）。新开对话或增删工具后也请重发完整指令。
-- **工具调用偶尔返回 HTTP 400 或超时。** 在 Gemini 上，结构化的 HTTP 400（`-32602`）参数校验报错会触发完整指令自愈（全自动时自动附带一次，否则提供行内手动恢复按钮）；MCP Instructions 也明确提示 WebCodex 的 `edit_project_files` 首次报错时改用同一服务上可用的 `run_shell`。单次同步工具调用最长等待 **120 秒**（不再在 30 秒时重发，且超时不会误判掉线）；若非异步 Job 工具真的超过 120 秒，服务端命令可能仍在后台执行，报错信息会明确提醒模型重试前先检查状态或输出。
-- **平台与浏览器支持范围。** 目前已实测支持 Windows 11 Chrome（配合 WebCodex v0.5.0 / v0.5.1）、macOS Apple Silicon Chrome（配合 WebCodex v0.5.1）与 Ubuntu 24.04 x86_64 Chrome（配合 WebCodex v0.5.1 官方 Linux 运行时归档，无官方 Linux Desktop 安装包；已接入 macOS 与 Ubuntu 自动化 CI 验证）；**暂不支持 Firefox**。
+- **Gemini may forget tool-calling rules in long chats.** If Gemini directly emits a bare `{"tool", "args"}` block (with or without a prior 400 error), an inline **Retry in MCP format** button appears immediately (and under full automation after an extension-sent tool result, full MCP instructions are automatically re-sent once); unknown-tool and HTTP 400 (`-32602`) argument errors independently trigger the same one-shot automatic or manual recovery. If the model stops attempting tool calls altogether, try **Remind** (**规则提醒**) from the **MCP** hover menu first, or in very long chats click **Insert** directly to re-send full instructions (~1k+ extra tokens, often cheaper than repeated schema lookups). Always re-send full instructions in a new chat or after changing enabled tools.
+- **Tool calls can return HTTP 400 or time out.** On Gemini, structured HTTP 400 (`-32602`) invalid-parameter errors trigger full-instructions recovery (automatically once under full automation, or via an inline manual button). The MCP Instructions also explicitly tell the model to switch from WebCodex's `edit_project_files` to `run_shell` on the same server after the first error, if available. Single synchronous tool calls now wait up to **120 seconds** without 30s IPC resends or false disconnects; if a non-job tool exceeds 120s, the server command may still be running and the returned error explicitly instructs the model to check status or output before retrying.
+- **Platform and browser support.** Currently tested and supported on Chrome for Windows 11 (with WebCodex v0.5.0 / v0.5.1), macOS Apple Silicon (with WebCodex v0.5.1), and Ubuntu 24.04 x86_64 (with the official WebCodex v0.5.1 Linux runtime archive; no official Linux Desktop installer yet; covered by automated macOS and Ubuntu CI verification). **Firefox is not currently supported.**
 
-## 许可证
+## License
 
-本项目（**MCP SuperAssistant G**）及其在 `custom` 分支上的新增与修改代码采用 [GNU 通用公共许可证 v3.0 或更高版本（GPL-3.0-or-later）](LICENSE) 发布，版权归 `andrewngcanton-gif` 所有。
+This project (**MCP SuperAssistant G**) and its additions and modifications on the `custom` branch are licensed under the [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE), Copyright (c) 2026 `andrewngcanton-gif`.
 
-上游基线代码来自 [MCP SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)（原版提交 `30bb204`），其原始 MIT 许可证与版权声明完整保留在 [LICENSE-UPSTREAM-MIT](LICENSE-UPSTREAM-MIT) 中。感谢原作者和社区贡献者。
+The upstream baseline is derived from [MCP SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant) (commit `30bb204`), whose original MIT License and copyright notice are preserved verbatim in [LICENSE-UPSTREAM-MIT](LICENSE-UPSTREAM-MIT). Thanks to the upstream authors and contributors.
 
-[`main` 保存原版源码快照，`custom` 是本项目的默认分支](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/compare/main...custom)。
+[`main` holds the upstream source snapshot, and `custom` is this project's default branch](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/compare/main...custom).
 
-欢迎通过 [GitHub Issues](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/issues) 反馈 Bug 或提出建议；本项目暂不合并外部代码 PR，详情见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+Bug reports and suggestions are welcome via [GitHub Issues](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/issues). External code pull requests are not currently accepted; see [CONTRIBUTING.md](CONTRIBUTING.md) for details.

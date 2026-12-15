@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a> &bull; <a href="WEBCODEX_WINDOWS.en.md">Windows guide</a> &bull; <a href="WEBCODEX_LINUX.en.md">Linux guide</a>
+  <a href="README.md">Back to README</a> &bull; <a href="WEBCODEX_WINDOWS.en.md">Windows guide</a> &bull; <a href="WEBCODEX_LINUX.en.md">Linux guide</a>
 </p>
 
 **Prerequisites & connecting**: Install and sign in to **[WebCodex Desktop](https://github.com/yyjeqhc/webcodex)** (tested on macOS with **[v0.5.1 Apple Silicon DMG](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)**; older versions such as `0.4.6` do not support the `cli` tool surface), add at least one local project folder, and have Node.js installed. Once the proxy is running on port `3006`, open the extension sidebar's connection settings, choose **SSE**, enter `http://localhost:3006/sse` as **Server URI**, click **Connect**, and check the **Tools** tab to verify WebCodex tools are enabled.
@@ -121,7 +121,7 @@ npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config ./mcp-config.json --ou
 
    > **Homebrew `PATH` tip**: If you installed RTK via Homebrew (`/opt/homebrew/bin/rtk`) and launch WebCodex Desktop from Finder/Launchpad, GUI apps do not read `~/.zshrc`. Add `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` to `~/.zshenv` and restart Desktop so `run_shell` can find `rtk` (headless LaunchAgents already include common Homebrew paths).
    >
-   > On the `v0.5.1` `cli` 9-tool surface, turning on [Optional WebCodex RTK guidance](README.en.md#new-features-and-improvements) in the extension sidebar directly injects `run_shell` RTK rules (no `work_on_project` needed). Only when using a surface that exposes `work_on_project` (`v0.5.0` or `adaptive`) do you need to create `rtk-instructions.md` next to `runner.toml` and attach it via `[instructions].files`:
+   > On the `v0.5.1` `cli` 9-tool surface, turning on [Optional WebCodex RTK guidance](README.md#new-features-and-improvements) in the extension sidebar directly injects `run_shell` RTK rules (no `work_on_project` needed). Only when using a surface that exposes `work_on_project` (`v0.5.0` or `adaptive`) do you need to create `rtk-instructions.md` next to `runner.toml` and attach it via `[instructions].files`:
 
    ```toml
    [instructions]
