@@ -15,7 +15,12 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     });
   };
   if (!fresh() || !signed() || !sidebarHidden()) return { error: 'Private chat unavailable.' };
-  if (!temporary()) {
+  const regular = () => !temporary() && !!document.querySelector('button[aria-label="Turn on temporary chat" i]');
+  const correctSession = selection.marker ? regular : temporary;
+  if (selection.marker) {
+    for (let i = 0; i < 60 && !regular() && fresh(); i++) await wait(150);
+    if (!regular()) return { error: 'Regular chat unavailable. Nothing sent.' };
+  } else if (!temporary()) {
     const findToggle = () => document.querySelector('button[aria-label="Turn on temporary chat" i]');
     for (let i = 0; i < 25 && !findToggle() && fresh(); i++) await wait(150);
     const toggle = findToggle();
@@ -24,7 +29,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     for (let i = 0; i < 40 && !temporary(); i++) await wait(100);
     await wait(300);
   }
-  if (!temporary() || !sidebarHidden()) return { error: 'Temporary chat unconfirmed. Nothing sent.' };
+  if (!correctSession() || !sidebarHidden()) return { error: 'Temporary chat or regular session unconfirmed. Nothing sent.' };
   const input = editor();
   if (!fresh() || !signed() || !input || input.innerText.trim() || busy()) {
     return { error: 'Expected an empty signed-in Gemini chat.' };
@@ -39,12 +44,12 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   const chosen = useTask ? task : control('chat');
   const confirmed = () => useTask ? selected(control('task')) :
     !selected(control('task')) && (!control('chat') || selected(control('chat')));
-  if (useTask && !task) return { error: 'Task unavailable in temporary chat. Nothing sent.' };
+  if (useTask && !task) return { error: 'Task unavailable in this composer. Nothing sent.' };
   if (chosen && !selected(chosen)) {
     chosen.click();
     await wait(500);
   }
-  if (!confirmed() || !temporary() || !fresh() || !sidebarHidden()) {
+  if (!confirmed() || !correctSession() || !fresh() || !sidebarHidden()) {
     return { error: 'Private mode unconfirmed. Nothing sent.' };
   }
   const modelPicker = () => document.querySelector('bard-mode-switcher button');
@@ -91,7 +96,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (level()) picker.click();
     await wait(1200);
   }
-  if (!temporary() || !confirmed() || !fresh() || editor() !== input || input.innerText.trim() || !sidebarHidden()) {
+  if (!correctSession() || !confirmed() || !fresh() || editor() !== input || input.innerText.trim() || !sidebarHidden()) {
     return { error: 'Private composer changed. Nothing sent.' };
   }
   input.focus();
@@ -110,7 +115,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     await wait(sent ? 300 : 100);
     if (Date.now() >= deadline) break;
     if (!sent) {
-      if (!modelMatches() || !confirmed() || !temporary() || !sidebarHidden() || !fresh() || busy() || editor() !== input || input.innerText.trim().replaceAll('\r', '') !== prompt.replaceAll('\r', '')) {
+      if (!modelMatches() || !confirmed() || !correctSession() || !sidebarHidden() || !fresh() || busy() || editor() !== input || input.innerText.trim().replaceAll('\r', '') !== prompt.replaceAll('\r', '')) {
         return { error: 'Gemini draft changed. Send cancelled.' };
       }
       const send = document.querySelector('button[aria-label="Send message"],button.send-button');
@@ -125,6 +130,14 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (path !== '/app') route ??= path;
     const users = document.querySelectorAll('user-query');
     const replies = document.querySelectorAll('model-response');
+    if (selection.marker) {
+      if (route && route !== path || users.length > 1) return { error: 'Chat changed. Cleanup unconfirmed.' };
+      if (/^\/app\/[a-z0-9]+$/i.test(path) && users.length === 1 && users[0].textContent.includes(selection.marker)) {
+        return { path, timing: { model, effort: checkedEffort, mode: modeEvidence } };
+      }
+      stage = 'waiting for chat URL. Cleanup unconfirmed';
+      continue;
+    }
     const limitTurns = continuation === 'message' ? 2 : 1;
     if ((route && route !== path) || users.length > limitTurns || replies.length > limitTurns ||
         (continuation && !sameTurn(users, replies))) {

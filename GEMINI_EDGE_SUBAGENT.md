@@ -2,9 +2,15 @@
 
 Use the shared stdio server directly from Codex, Antigravity or Claude Code. It sends the supplied prompt and listed workspace files to Google. Keep secrets out of prompts and review the returned text.
 
+## Regular chats with automatic deletion
+
+Set `GEMINI_CHAT_POLICY=delete` on the server and reconnect to opt in. This uses one tab per managed profile. It queues browser interactions and switches between newly created regular conversations using only URLs captured during submission. Generation can overlap. The outstanding request limit applies. For a separate tab per regular chat, set `GEMINI_REGULAR_LAYOUT=multi` and choose `GEMINI_MAX_TABS`. See [benchmark results and failure cases](GEMINI_LAYOUT.md) before increasing concurrency. Two simultaneous Neon Low requests returned their own answers in a live test.
+
+Regular prompts and files can appear in account history and may use personalized context. The bridge adds a random request marker, checks the exact URL and single marked user message before deleting through the active chat menu, then verifies that revisiting the URL returns to the empty signed-in composer. This checks UI accessibility only. A timeout, interruption, disabled history or UI change can leave saved chats behind. Review cleanup warnings before retrying. Regular mode does not automatically continue incomplete replies. Temporary mode remains the default for new installations.
+
 ## Concurrent turns and long proofs
 
-One MCP process accepts two concurrent turns by default. Set `GEMINI_MAX_TURNS` to 1–4. Calls on the same profile share one managed Edge process and use separate temporary tabs. Use different task folders for parallel edits. Tabs share account state and preferences. The bridge checks model and effort before sending but cannot verify internal inference settings. Use `trace: true` to see the selected model, checked effort and mode. `chat-inferred` means Temporary Chat was confirmed without a selected Chat button. Omit trace for compact responses.
+One MCP process accepts up to 15 outstanding requests by default. Set `GEMINI_MAX_TURNS` to change this. In temporary mode each profile runs up to `GEMINI_MAX_TABS` active turns (default 2, Claude configuration 1). Extra requests queue in arrival order and their deadlines include waiting. Set both values to 15 for up to 15 simultaneous tabs if your machine can handle it. Only the queue was tested at 15. With one slot the browser opens a fresh tab after each preceding turn closes. Temporary conversations cannot reliably be revisited after navigation. Calls on the same profile share one managed Edge process and use separate temporary tabs. Use different task folders for parallel edits. Tabs share account state and preferences. The bridge checks model and effort before sending but cannot verify internal inference settings. Use `trace: true` to see the selected model, checked effort and mode. `chat-inferred` means Temporary Chat was confirmed without a selected Chat button. Omit trace for compact responses.
 
 Separate clients normally launch separate MCP processes. One process waits up to 30 seconds for another to release the same profile, then reports busy without sending. For simultaneous Codex and Antigravity sessions, set `GEMINI_EDGE_PROFILE` to a different absolute dedicated directory in each server environment. Sign in once per directory with `node scripts/start-gemini-edge.mjs --headful --user-data-dir <directory>` and close that window. You can sign into the same account in both. No automatic account switching occurs.
 
@@ -17,10 +23,12 @@ From the checkout, generate a local stdio configuration. Merge only the resultin
 ```powershell
 $stage = Join-Path $env:TEMP 'gemini-edge-tasks\claude'
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-node scripts/gemini-edge-mcp.mjs --claude-config $stage
+$config = (node scripts/gemini-edge-mcp.mjs --claude-config $stage | ConvertFrom-Json).mcpServers.gemini_edge
+$config | ConvertTo-Json -Compress | claude mcp add-json --scope local gemini_edge -
+claude mcp get gemini_edge
 ```
 
-Use a fresh child directory of the staging root for each task. Leave `GEMINI_WORKSPACE_ROOT` unset when using staging. The Claude configuration was tested through stdio discovery. A live Claude Code session was unavailable.
+Use a fresh child directory of the staging root for each task. Leave `GEMINI_WORKSPACE_ROOT` unset when using staging. The generated configuration enables background jobs and limits each profile to one active tab. Claude Code 2.1.348 connected and returned 391 for 17 times 23 through Neon High in Temporary Chat. Workspace discovery was tested separately.
 
 ## Live routing checks
 
@@ -247,7 +255,7 @@ To register on another computer run `codex mcp add gemini_edge -- node <absolute
 
 ## Privacy boundary
 
-The bridge starts its own browser with no startup window and a child-specific debugging port. It creates a blank tab per turn and installs a rule to hide side navigation before loading Gemini. It checks that the page is empty, the sidebar is hidden and Temporary Chat is active before sending. It closes the tab after the turn and the browser after the last turn. It does not list existing tabs, read chat titles, open historical chats, or archive or delete existing conversations. The English UI selectors may change.
+In temporary mode the bridge starts its own browser with no startup window and a child-specific debugging port. It creates a blank tab per turn and installs a rule to hide side navigation before loading Gemini. It checks that the page is empty, the sidebar is hidden and Temporary Chat is active before sending. It closes the tab after the turn and the browser after the last turn. It does not list existing tabs, read chat titles, open historical chats, or archive or delete existing conversations. The English UI selectors may change.
 
 This is UI isolation. Gemini itself can still load account metadata. For strict separation use a Google account without other chats and with appropriate access. No server-side deletion or history audit is performed.
 

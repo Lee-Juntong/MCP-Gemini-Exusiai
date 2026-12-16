@@ -85,6 +85,7 @@ export function startEdge({ headless = true, port = 0, profile, url, managed = f
     '--disable-extensions', '--disable-background-mode', '--no-first-run', '--no-default-browser-check',
     ...(headless ? [
       '--headless=new', '--disable-gpu', '--disable-background-networking',
+      '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--blink-settings=imagesEnabled=false', '--window-size=1280,900',
       '--disable-sync', '--mute-audio',
     ] : []),

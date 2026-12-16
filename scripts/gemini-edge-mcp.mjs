@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
-// One temporary tab per turn. Never enumerate browser targets.
+// Only access managed tabs. Never enumerate browser targets.
 import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
+import { regularSession } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
@@ -165,6 +166,7 @@ class CdpPage {
 
   async command(method, params = {}) {
     await this.ready;
+    if (this.socket.readyState !== WebSocket.OPEN) throw new Error('Edge connection closed.');
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -190,10 +192,27 @@ class CdpPage {
   }
 }
 
-const withBrowser = browserPool(acquireProfile, launch);
+const maxTurns = Math.floor(clampNumber(process.env.GEMINI_MAX_TURNS, 15, 1, Number.MAX_SAFE_INTEGER));
+const maxTabs = Math.floor(clampNumber(process.env.GEMINI_MAX_TABS, 2, 1, maxTurns));
+const regular = process.env.GEMINI_CHAT_POLICY === 'delete';
+const multi = regular && process.env.GEMINI_REGULAR_LAYOUT === 'multi';
+const withBrowser = browserPool(acquireProfile, launch, regular && !multi ? maxTurns : maxTabs);
 async function runGemini(request) {
   const { selection, signal } = request;
-  return withBrowser(profileFor(selection.account), signal, edge => runTab(edge, request));
+  return withBrowser(profileFor(selection.account), signal, async edge => {
+    if (!regular) return runTab(edge, request);
+    const session = () => regularSession(async token => {
+      const target = await openChat(edge.endpoint, token);
+      const page = new CdpPage(target.webSocketDebuggerUrl);
+      await page.command('Page.setWebLifecycleState', { state: 'active' });
+      await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await page.command('Page.enable');
+      await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
+      return page;
+    });
+    const run = multi ? session() : (edge.regular ??= session());
+    return truncate(await run(request), request.maxOutputChars);
+  });
 }
 
 async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed }) {
@@ -272,6 +291,13 @@ if (staging) {
   };
 }
 const tools = root ? [scopedTool, TOOL] : [TOOL];
+if (regular) {
+  for (const tool of tools) {
+    tool.inputSchema.properties.timeout_ms.maximum = 900000;
+    tool.inputSchema.properties.mode = { ...controls.mode, description:
+      'Regular chat saved in history until cleanup. Task requires a visible Task control. Cleanup can fail.' };
+  }
+}
 const background = process.env.GEMINI_ASYNC === '1';
 if (background) {
   TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Return job ID immediately. Keep this connection open.' };
@@ -283,7 +309,6 @@ if (background) {
 }
 const jobs = new Map();
 const active = new Map();
-const maxTurns = Math.floor(clampNumber(process.env.GEMINI_MAX_TURNS, 2, 1, 4));
 const note = text => ({ content: [{ type: 'text', text }] });
 async function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
@@ -329,7 +354,7 @@ async function handle(message) {
   }
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
   if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters.');
-  const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, args.background ? 900000 : MAX_TIMEOUT_MS);
+  const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, args.background || regular ? 900000 : MAX_TIMEOUT_MS);
   const controller = new AbortController();
   let key = message.id;
   active.set(key, controller);
@@ -342,6 +367,7 @@ async function handle(message) {
     setTimeout(() => jobs.delete(id), 600000).unref();
   };
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
+  const observed = {};
   try {
     const selection = route(args);
     if (args.background) {
@@ -353,7 +379,6 @@ async function handle(message) {
       active.set(key, controller);
       reply(message.id, note(pending.id));
     }
-    const observed = {};
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
       timeoutMs,
@@ -367,11 +392,13 @@ async function handle(message) {
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
     controller.signal.throwIfAborted();
-    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} temporary]\n` : '';
+    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${regular ? 'deleted' : 'temporary'}]\n` : '';
     finish(note(prefix + text));
   } catch (error) {
     const text = controller.signal.reason?.message ?? (error instanceof Error ? error.message : String(error));
-    finish({ isError: true, ...note(text) });
+    const warning = observed.pendingPath && !text.includes(observed.pendingPath)
+      ? ' Cleanup unconfirmed for ' + observed.pendingPath : '';
+    finish({ isError: true, ...note(text + warning) });
   } finally {
     clearTimeout(timer);
     active.delete(key);
@@ -383,7 +410,8 @@ if (process.argv.includes('--help')) {
 } else if (process.argv[2] === '--claude-config') {
   const args = [fileURLToPath(import.meta.url)];
   if (process.argv[3]) args.push('--staging-root', workspaceRoot(process.argv[3]));
-  console.log(JSON.stringify({ mcpServers: { gemini_edge: { type: 'stdio', command: process.execPath, args } } }, null, 2));
+  const env = { GEMINI_ASYNC: '1', GEMINI_MAX_TABS: '1', GEMINI_WORKSPACE_ROOT: '' };
+  console.log(JSON.stringify({ mcpServers: { gemini_edge: { type: 'stdio', command: process.execPath, args, env } } }, null, 2));
 } else if (process.argv.includes('--config')) {
   const gemini_edge = { command: process.execPath, args: [fileURLToPath(import.meta.url)] };
   const folder = process.argv[process.argv.indexOf('--config') + 1];

@@ -4,9 +4,56 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { edgeEnvironment, acquireProfile } from './start-gemini-edge.mjs';
 import { browserPool } from './gemini-pool.mjs';
+import { removeOwned } from './gemini-regular.mjs';
+
+test('regular cleanup refuses mismatched URLs, markers, extra turns and changes during confirmation', async t => {
+  let users = [{textContent:'owned'}], clicked = 0;
+  const menu = {ariaLabel:'Open menu for conversation actions.', closest:()=>null, getClientRects:()=>[1], click(){clicked++}};
+  const doc = {
+    querySelectorAll: q => q==='user-query' ? users : [menu],
+    querySelector: q => q==='user-query' ? users[0] : null,
+  };
+  for (const [key,value] of Object.entries({document:doc,location:{origin:'https://gemini.google.com',pathname:'/app/abc'}})) {
+    const old = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
+  }
+  assert.equal(await removeOwned('/app/abc','other'),'guard');
+  assert.equal(await removeOwned('/app/def','owned'),'guard');
+  users.push({});
+  assert.equal(await removeOwned('/app/abc','owned'),'guard');
+  assert.equal(clicked,0);
+  users.pop();
+  menu.innerText='Delete';
+  t.mock.method(globalThis,'setTimeout',fn=>{ users.push({}); fn(); });
+  assert.equal(await removeOwned('/app/abc','owned'),'action');
+  assert.equal(clicked,1);
+});
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+
+test('15 turns can share one tab slot, cancelling a queued turn preserves order', async () => {
+  const pool = browserPool(async () => () => {}, async () => ({ stop() {} }), 1);
+  const gate = Promise.withResolvers();
+  const start = Promise.withResolvers();
+  const order = [];
+  const controllers = Array.from({length:15}, () => new AbortController());
+  const turns = controllers.map((c,i) => pool('profile',c.signal,async () => {
+    order.push(i);
+    start.resolve();
+    await gate.promise;
+    return i;
+  }));
+  await start.promise;
+  assert.deepEqual(order,[0]);
+  controllers[2].abort();
+  await assert.rejects(turns[2], /abort/i);
+  gate.resolve();
+  const expected = controllers.map((_,i) => i).filter(i => i !== 2);
+  assert.deepEqual(await Promise.all(turns.filter((_,i) => i !== 2)), expected);
+  assert.deepEqual(order,expected);
+});
 
 test('overlapping tabs share launch, cancel independently and release after the last tab', async () => {
   const a = new AbortController(), b = new AbortController();
@@ -75,8 +122,11 @@ test('Claude Code stdio entry launches and scopes edits to task folders', () => 
     assert.equal(entry.command, process.execPath);
     assert.equal(entry.args[0], server);
     const request = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n';
-    const tools = JSON.parse(run(entry.args.slice(1), request).stdout).result.tools;
-    assert.equal(tools.length, root.length + 1);
+    assert.equal(entry.env.GEMINI_MAX_TABS, '1');
+    const response = spawnSync(entry.command, entry.args, {input:request,env:{...process.env,...entry.env},encoding:'utf8',timeout:5000});
+    const tools = JSON.parse(response.stdout).result.tools;
+    assert.equal(tools.length, root.length + 2);
+    assert.equal(tools.pop().name,'gemini_job');
     if (root.length) assert.equal(tools[0].inputSchema.properties.folder.not.const, '.');
     for (const tool of tools) assert.equal(tool.inputSchema.properties.trace.type, 'boolean');
   }
