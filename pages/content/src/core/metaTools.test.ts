@@ -9,6 +9,7 @@ import {
   compactInputSchema,
   executeMetaTool,
   GET_TOOL_SCHEMA,
+  isNativeHostSearchToolName,
   resolveMetaToolName,
   TOOL_LOOKUP,
 } from './metaTools';
@@ -136,4 +137,40 @@ test('buildUnknownToolError truncates long tool lists cleanly with tool_lookup h
   assert.ok(err.includes('(+3 more via tool_lookup)'));
   assert.ok(err.includes('srv.tool_1'));
   assert.ok(!err.includes('srv.tool_15'));
+});
+
+test('buildUnknownToolError detects host-native search tools and never leaks disabled tools', () => {
+  const tools = [
+    { name: 'webcodex.run_shell', description: 'Run shell.' },
+    { name: 'webcodex.edit_project_files', description: 'Edit files.' },
+    { name: 'other.secret_disabled', description: 'Secret.' },
+  ];
+  const enabled = new Set(['webcodex.run_shell']);
+
+  assert.equal(isNativeHostSearchToolName('google:search'), true);
+  assert.equal(isNativeHostSearchToolName('web.web_search'), true);
+  assert.equal(isNativeHostSearchToolName('webcodex.search_project_texts'), false);
+  assert.equal(isNativeHostSearchToolName('webcodex.fake_gem_2'), false);
+
+  const nativeErr = buildUnknownToolError('google:search', tools, enabled, false);
+  assert.ok(nativeErr);
+  assert.ok(nativeErr.includes('Unknown MCP tool "google:search"'), `expected native branch header: ${nativeErr}`);
+  assert.ok(nativeErr.includes('not an MCP tool'), `expected not-an-MCP-tool wording: ${nativeErr}`);
+  assert.ok(nativeErr.includes('Do NOT wrap or retry'), `expected no-retry wording: ${nativeErr}`);
+  assert.ok(nativeErr.includes('webcodex.run_shell'));
+  assert.ok(!nativeErr.includes('webcodex.edit_project_files'));
+  assert.ok(!nativeErr.includes('other.secret_disabled'));
+
+  const editFileErr = buildUnknownToolError('webcodex.editfile', tools, enabled, false);
+  assert.ok(editFileErr && editFileErr.includes('For file edits, use "webcodex.run_shell"'), `expected editfile suffix hint: ${editFileErr}`);
+  const applyPatchErr = buildUnknownToolError('webcodex.applypatch', tools, enabled, false);
+  assert.ok(applyPatchErr && applyPatchErr.includes('For file edits, use "webcodex.run_shell"'), `expected applypatch suffix hint: ${applyPatchErr}`);
+
+  const noEnabledErr = buildUnknownToolError('unknown.foo', tools, new Set(), false);
+  assert.equal(noEnabledErr, null, 'all tools disabled should not leak disabled names');
+
+  const crossNsErr = buildUnknownToolError('other.missing', tools, enabled, false);
+  assert.ok(crossNsErr);
+  assert.ok(crossNsErr.includes('webcodex.run_shell'));
+  assert.ok(!crossNsErr.includes('other.secret_disabled'));
 });

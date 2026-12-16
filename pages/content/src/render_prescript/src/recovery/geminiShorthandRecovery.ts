@@ -30,9 +30,18 @@ export const GEMINI_MANUAL_RECOVERY_ATTR = 'data-mcp-recovery-manual';
 const HINT_STATE_SENDING = 'sending';
 const HINT_STATE_FAILED = 'failed';
 
+export interface GeminiShorthandCall {
+  tool: string;
+  args: Record<string, unknown>;
+  kind: 'bare' | 'tool_call';
+  id?: string | number;
+}
+
 export interface GeminiShorthandMatch {
   pre: HTMLPreElement;
   response: Element;
+  calls: GeminiShorthandCall[];
+  /** 兼容保留：首条调用的工具名与参数 */
   tool: string;
   args: Record<string, unknown>;
 }
@@ -71,27 +80,152 @@ const scheduleIdleRescan = (): void => {
 };
 
 /**
- * Parse exactly one complete shorthand object. `tool` must be a non-empty string and `args` a
- * plain object; extra top-level fields are rejected so a normal response containing same-named
- * fields never matches. JSONL call streams fail JSON.parse and stay on the normal path.
+ * Parse exactly one complete shorthand object. The tool name must be a non-empty string and the
+ * payload field (`args`, `arguments`, `params`, or `parameters` for `tool`; `args` or `arguments`
+ * for `name`) a plain object; extra top-level fields are rejected so a normal response containing
+ * same-named fields never matches. JSONL call streams fail JSON.parse and stay on the normal path.
  */
-export const parseGeminiShorthand = (text: string): { tool: string; args: Record<string, unknown> } | null => {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return null;
+const TOOL_ARGS_KEYS = ['args', 'arguments', 'params', 'parameters'] as const;
+const NAME_ARGS_KEYS = ['args', 'arguments'] as const;
+
+/** Cheap pre-filter shared with mutationObserver so candidate blocks stay in sync with the parser. */
+export const mightBeGeminiShorthandText = (text: string): boolean => {
+  if (text.includes('"tool"')) {
+    return TOOL_ARGS_KEYS.some(k => text.includes(`"${k}"`));
   }
+  if (text.includes('"name"')) {
+    return text.includes('"type"')
+      ? TOOL_ARGS_KEYS.some(k => text.includes(`"${k}"`))
+      : NAME_ARGS_KEYS.some(k => text.includes(`"${k}"`));
+  }
+  return false;
+};
+
+const parseSingleShorthandRecord = (parsed: unknown): GeminiShorthandCall | null => {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (keys.length !== 2 || !keys.includes('tool') || !keys.includes('args')) return null;
-  if (typeof record.tool !== 'string' || record.tool.trim().length === 0) return null;
-  const args = record.args;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
-  return { tool: record.tool.trim(), args: args as Record<string, unknown> };
+
+  const isPlainArgs = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
+
+  const extractArgs = (allowedKeys: readonly string[]): Record<string, unknown> | null => {
+    const matched = allowedKeys.filter(k => keys.includes(k));
+    if (matched.length !== 1) return null;
+    const val = record[matched[0]];
+    return isPlainArgs(val) ? val : null;
+  };
+
+  if (keys.length === 2) {
+    if (keys.includes('tool')) {
+      if (typeof record.tool !== 'string' || record.tool.trim().length === 0) return null;
+      const args = extractArgs(TOOL_ARGS_KEYS);
+      if (!args) return null;
+      return { tool: record.tool.trim(), args, kind: 'bare' };
+    }
+    if (keys.includes('name')) {
+      if (typeof record.name !== 'string' || record.name.trim().length === 0) return null;
+      const args = extractArgs(NAME_ARGS_KEYS);
+      if (!args) return null;
+      return { tool: record.name.trim(), args, kind: 'bare' };
+    }
+  }
+
+  const hasType = keys.includes('type');
+  const toolKey = keys.includes('tool') ? 'tool' : keys.includes('name') ? 'name' : null;
+  if (hasType && toolKey && !(keys.includes('tool') && keys.includes('name'))) {
+    const args = extractArgs(TOOL_ARGS_KEYS);
+    const hasId = keys.includes('id');
+    const isThreeKeyToolCall = keys.length === 3 && !hasId && !!args;
+    const isFourKeyToolCall = keys.length === 4 && hasId && !!args;
+    if (isThreeKeyToolCall || isFourKeyToolCall) {
+      if (record.type !== 'tool_call') return null;
+      const rawTool = record[toolKey];
+      if (typeof rawTool !== 'string' || rawTool.trim().length === 0) return null;
+      if (isFourKeyToolCall) {
+        const id = record.id;
+        const validId =
+          typeof id === 'string'
+            ? id.trim().length > 0
+            : typeof id === 'number' && Number.isFinite(id);
+        if (!validId) return null;
+        return {
+          tool: rawTool.trim(),
+          args,
+          kind: 'tool_call',
+          id: typeof id === 'string' ? id.trim() : (id as number),
+        };
+      }
+      return { tool: rawTool.trim(), args, kind: 'tool_call' };
+    }
+  }
+
+  return null;
+};
+
+/**
+ * String-aware top-level `{...}` sequence parser for Gemini shorthand/tool_call drift blocks.
+ * Supports compact JSONL, multi-line pretty-printed objects, and strings containing `{}`/`"`/`\r?\n`.
+ */
+export const parseGeminiShorthandBlock = (text: string): GeminiShorthandCall[] | null => {
+  const calls: GeminiShorthandCall[] = [];
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(text[i])) i++;
+    if (i >= len) break;
+    if (text[i] !== '{') return null;
+
+    let depth = 0;
+    let inString = false;
+    let escapeNext = false;
+    let end = -1;
+    for (let j = i; j < len; j++) {
+      const ch = text[j];
+      if (inString) {
+        if (escapeNext) {
+          escapeNext = false;
+        } else if (ch === '\\') {
+          escapeNext = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end === -1) return null;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text.slice(i, end + 1));
+    } catch {
+      return null;
+    }
+    const call = parseSingleShorthandRecord(parsed);
+    if (!call) return null;
+    calls.push(call);
+    i = end + 1;
+  }
+
+  return calls.length >= 1 ? calls : null;
+};
+
+export const parseGeminiShorthand = (text: string): { tool: string; args: Record<string, unknown> } | null => {
+  const calls = parseGeminiShorthandBlock(text);
+  if (!calls || calls.length !== 1 || calls[0].kind !== 'bare') return null;
+  return { tool: calls[0].tool, args: calls[0].args };
 };
 
 const advertisedTools = (): string[] => {
@@ -132,9 +266,9 @@ export const isGeminiShorthandOnlyResponse = (response: Element, pre: HTMLPreEle
   if (pres.length === 0 || !pres.includes(pre)) return false;
   let sawKnownTool = false;
   for (const candidate of pres) {
-    const parsed = parseGeminiShorthand(candidate.textContent || '');
-    if (!parsed) return false;
-    if (isKnownTool(parsed.tool)) sawKnownTool = true;
+    const calls = parseGeminiShorthandBlock(candidate.textContent || '');
+    if (!calls || calls.length === 0) return false;
+    if (calls.some(c => isKnownTool(c.tool))) sawKnownTool = true;
   }
   if (!sawKnownTool) return false;
 
@@ -152,11 +286,15 @@ export const isGeminiShorthandOnlyResponse = (response: Element, pre: HTMLPreEle
         'svg',
         'mat-icon',
         '.mat-icon',
+        'model-thoughts',
+        '[data-test-id*="thought" i]',
         '[class*="thinking" i]',
         '[class*="thought" i]',
         '[class*="toolbar" i]',
         '[class*="action" i]',
         '[class*="footer" i]',
+        '[data-test-id="status-footer"]',
+        '[data-test-id="status-container"][role="status"]',
         '[class*="label" i]',
         '[aria-hidden="true"]',
         '.cdk-visually-hidden',
@@ -195,10 +333,10 @@ const findMatch = (element: HTMLElement): GeminiShorthandMatch | null => {
   if (response !== lastModelResponse()) return null;
   if (isGeminiResponseHistorical(element)) return null;
 
-  const parsed = parseGeminiShorthand(element.textContent || '');
-  if (!parsed) return null;
-  if (!isKnownTool(parsed.tool)) return null;
-  return { pre: element, response, tool: parsed.tool, args: parsed.args };
+  const calls = parseGeminiShorthandBlock(element.textContent || '');
+  if (!calls || calls.length === 0) return null;
+  if (!calls.every(c => isKnownTool(c.tool))) return null;
+  return { pre: element, response, calls, tool: calls[0].tool, args: calls[0].args };
 };
 
 const setHintState = (hint: HTMLElement, state: string | null): void => {
@@ -304,7 +442,19 @@ const maybeRequestAutomaticRetry = (match: GeminiShorthandMatch, hint: HTMLEleme
   if (!automationFullyOn()) return;
   if (hasVisibleGeminiStopControl()) return;
   if (!isGeminiShorthandOnlyResponse(match.response, match.pre)) return;
-  if (!isEnabledTool(match.tool)) return;
+  const allCalls: GeminiShorthandCall[] = [];
+  for (const candidate of countTopLevelPres(match.response)) {
+    const parsed = parseGeminiShorthandBlock(candidate.textContent || '');
+    if (!parsed || parsed.length === 0) return;
+    allCalls.push(...parsed);
+  }
+  if (
+    allCalls.length === 0 ||
+    !match.calls.every(c => isEnabledTool(c.tool)) ||
+    !allCalls.every(c => isEnabledTool(c.tool))
+  ) {
+    return;
+  }
   const sent = getGeminiToolResultSent();
   if (!sent || !trustedSendMatches()) return;
   if (autoAttemptToken === sent.token) return; // one repair per real tool result
@@ -326,7 +476,7 @@ export const scanGeminiShorthandRecovery = (element: HTMLElement): void => {
   const response = element.closest('model-response');
   if (response && (response.querySelector(`[${SHORTHAND_HINT_ATTR}]`) || handledResponses.has(response))) return;
   if (hasVisibleGeminiStopControl()) {
-    if (parseGeminiShorthand(element.textContent || '')) scheduleIdleRescan();
+    if (parseGeminiShorthandBlock(element.textContent || '')) scheduleIdleRescan();
     return;
   }
   const match = findMatch(element);

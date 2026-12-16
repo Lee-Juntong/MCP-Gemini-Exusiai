@@ -1,6 +1,6 @@
 import { CONFIG } from '../core/config';
 import { streamingLastUpdated, checkStreamingUpdates, abruptlyEndedStreams } from './streamObserver';
-import { renderedFunctionBlocks, renderFunctionCall } from '../renderer/index';
+import { renderedFunctionBlocks, renderFunctionCall, addRawXmlToggle } from '../renderer/index';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Extend Window interface to include our custom properties
@@ -155,7 +155,7 @@ export const detectPreExistingIncompleteBlocks = (): void => {
 /**
  * Create a stalled indicator for the specified block
  */
-export const createStalledIndicator = (blockId: string, block: HTMLElement, isAbrupt: boolean = false): void => {
+export const createStalledIndicator = (blockId: string, block: HTMLElement, isAbrupt: boolean = false, rawContent?: string): void => {
   // Mark as stalled
   stalledStreams.add(blockId);
   stalledStreamRetryCount.set(blockId, 0);
@@ -224,6 +224,18 @@ export const createStalledIndicator = (blockId: string, block: HTMLElement, isAb
 
   // Append the indicator to the end of the block
   block.appendChild(indicator);
+
+  // Ensure user can inspect raw text on stalled/incomplete cards without exposing an execute button
+  if (!block.querySelector('.raw-toggle')) {
+    const baseBlockId = blockId.replace(/-s\d+$/, '');
+    const sourceEl =
+      ((block as any)._mcpSource as HTMLElement | undefined) ??
+      document.querySelector<HTMLElement>(`[data-block-id="${baseBlockId}"]:not(.function-block)`);
+    const resolvedRaw = (rawContent && rawContent.trim()) || sourceEl?.textContent?.trim() || '';
+    if (resolvedRaw) {
+      addRawXmlToggle(indicator, resolvedRaw, true);
+    }
+  }
 };
 
 /**
@@ -401,7 +413,7 @@ export const startStalledStreamDetection = (): void => {
           logger.debug('Handling abruptly ended stream', detail);
         }
         // Create a stalled indicator with the abrupt message
-        createStalledIndicator(detail.blockId, detail.element, true);
+        createStalledIndicator(detail.blockId, detail.element, true, detail.rawContent);
       }
     });
   }

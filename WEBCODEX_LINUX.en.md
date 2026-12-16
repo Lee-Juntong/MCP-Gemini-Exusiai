@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a> &bull; <a href="WEBCODEX_WINDOWS.en.md">Windows guide</a> &bull; <a href="WEBCODEX_MACOS.en.md">macOS guide</a>
+  <a href="README.md">Back to README</a> &bull; <a href="WEBCODEX_WINDOWS.en.md">Windows guide</a> &bull; <a href="WEBCODEX_MACOS.en.md">macOS guide</a>
 </p>
 
 This guide covers Linux using the dedicated launcher `scripts/webcodex/start-mcp-webcodex-linux.mjs` (Windows and macOS continue to use the shared `scripts/webcodex/start-mcp-webcodex.mjs`, with no cross-platform coupling). Once the local Proxy is running via any method below, open the extension sidebar's connection settings, choose **SSE**, enter `http://localhost:3006/sse` as **Server URI** (or your custom Proxy port), click **Connect**, and confirm the WebCodex tools are enabled in the **Tools** tab.

@@ -1508,6 +1508,344 @@ async function main() {
     }
   });
 
+
+  // Plan B Section 2.2.1a: Positive unknown-tool 0 RPC, multi-card batch = 1 round, 2-round cap, both Tool result render orders, valid tool reset
+  await runTest('Plan B: unknown tool 0 RPC, multi-card 1-round batch, 2-round cap, both render orders, valid tool recovery', async () => {
+    timeOffset = 0;
+    window.__setMockPath('/prompts/plan-b-pos');
+    const page = mountAistudioDom();
+    setupStoresAndAdapter();
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [
+        { name: 'webcodex.list_projects', description: 'List projects', schema: '{}' },
+        { name: 'webcodex.run_shell', description: 'Run shell', schema: '{}' },
+        { name: 'webcodex.disabled_secret', description: 'Disabled tool', schema: '{}' },
+      ],
+      enabledTools: new Set(['webcodex.list_projects', 'webcodex.run_shell']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    initializeAistudioTurnGate();
+    await automationService.initialize();
+
+    const origSend = (contextBridge as any).sendMessage.bind(contextBridge);
+    let rpcCalls = 0;
+    (contextBridge as any).sendMessage = async (_target: string, type: string, payload?: any) => {
+      if (type === 'mcp:call-tool') {
+        rpcCalls++;
+        return { result: `REAL_OK:${payload?.toolName ?? payload?.name}` };
+      }
+      return {};
+    };
+    const { mcpClient } = await import('@src/core/mcp-client');
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      // Round 1: two unknown cards in one model reply -> 0 RPC, merged into 1 auto-return (counts as 1 round)
+      submitPrompt(page, 'Plan B positive start');
+      page.appendUserTurn('pb-u1', 'Plan B positive start');
+      const { block: m1 } = page.appendModelTurn('pb-m1', '');
+      const pre1 = document.createElement('pre');
+      pre1.textContent = [
+        JSON.stringify({ type: 'function_call_start', name: 'google:search', call_id: 101 }),
+        JSON.stringify({ type: 'parameter', key: 'query', value: 'x' }),
+        JSON.stringify({ type: 'function_call_end', call_id: 101 }),
+        JSON.stringify({ type: 'function_call_start', name: 'webcodex.fake_edit', call_id: 102 }),
+        JSON.stringify({ type: 'function_call_end', call_id: 102 }),
+      ].join('\n');
+      m1.replaceWith(pre1);
+      assert(renderFunctionCall(pre1, { current: false }), 'Round 1 unknown cards must render');
+      await waitFor(() => page.sentMessages.length >= 2, 6000);
+      assert(rpcCalls === 0, `Round 1 unknown batch must make 0 RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[1].includes('google:search'), 'Round 1 reply must mention google:search');
+      assert(page.sentMessages[1].includes('webcodex.fake_edit'), 'Round 1 reply must mention webcodex.fake_edit');
+      assert(!page.sentMessages[1].includes('webcodex.disabled_secret'), 'Round 1 reply must not leak disabled tool');
+
+      // Render Tool result bubble BEFORE next turn check (order 1)
+      const u2 = page.appendUserTurn('pb-u2', page.sentMessages[1]);
+      renderFunctionResult(u2.querySelector<HTMLElement>('ms-text-chunk')!, { current: false });
+
+      // Round 2: another unknown card -> 0 RPC, 1 auto-return
+      const { block: m2 } = page.appendModelTurn('pb-m2', '');
+      const pre2 = buildCallPre('webcodex.second_fake', 103, []);
+      m2.replaceWith(pre2);
+      assert(renderFunctionCall(pre2, { current: false }), 'Round 2 unknown card must render');
+      await waitFor(() => page.sentMessages.length >= 3, 6000);
+      assert(rpcCalls === 0, `Round 2 unknown must make 0 RPCs, got ${rpcCalls}`);
+
+      // Round 3: budget exhausted -> stops at Run, 0 RPC, 0 auto-return
+      page.appendUserTurn('pb-u3', page.sentMessages[2]);
+      const { block: m3 } = page.appendModelTurn('pb-m3', '');
+      const pre3 = buildCallPre('webcodex.third_fake', 104, []);
+      m3.replaceWith(pre3);
+      assert(renderFunctionCall(pre3, { current: false }), 'Round 3 unknown card must render');
+      await sleep(1200);
+      assert(rpcCalls === 0, `Round 3 stopped card must make 0 RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages.length === 3, `Round 3 must stop at Run, got ${page.sentMessages.length} sends`);
+
+      // Subsequent valid tool executes via real RPC and auto-returns, resetting the 2-round unknown budget
+      const { block: m4 } = page.appendModelTurn('pb-m4', '');
+      const pre4 = buildCallPre('webcodex.list_projects', 105, []);
+      m4.replaceWith(pre4);
+      assert(renderFunctionCall(pre4, { current: false }), 'Valid tool card must render');
+      await waitFor(() => page.sentMessages.length >= 4, 6000);
+      assert(rpcCalls === 1, `Valid tool must make 1 RPC, got ${rpcCalls}`);
+      assert(page.sentMessages[3].includes('REAL_OK:webcodex.list_projects'), 'Valid tool output must auto-return');
+
+      // Order 2: render next model turn & run turn check BEFORE folding u4 into Tool result card,
+      // and verify the valid tool success truly reset the 2-round unknown budget (0 extra RPCs).
+      const u4 = page.appendUserTurn('pb-u4', page.sentMessages[3]);
+      const { block: m5 } = page.appendModelTurn('pb-m5', '');
+      const pre5 = buildCallPre('webcodex.after_valid_reset', 106, []);
+      m5.replaceWith(pre5);
+      assert(renderFunctionCall(pre5, { current: false }), 'Post-reset unknown card must render');
+      renderFunctionResult(u4.querySelector<HTMLElement>('ms-text-chunk')!, { current: false });
+      await waitFor(() => page.sentMessages.length >= 5, 6000);
+      assert(rpcCalls === 1, `Post-reset unknown tool must make 0 extra RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[4].includes('webcodex.after_valid_reset'), 'Post-reset unknown tool must auto-return after valid-tool budget reset');
+    } finally {
+      (contextBridge as any).sendMessage = origSend;
+    }
+  });
+
+  // Plan B Section 2.2.1b: Reset on new user prompt without valid tool, SPA isolation, and catalog change mid-flight
+  await runTest('Plan B: new user prompt resets budget without valid tool, SPA isolates, catalog change spares valid call and cancels queued unknown', async () => {
+    timeOffset = 0;
+    window.__setMockPath('/prompts/plan-b-reset');
+    const page = mountAistudioDom();
+    setupStoresAndAdapter();
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [{ name: 'webcodex.list_projects', description: 'List', schema: '{}' }],
+      enabledTools: new Set(['webcodex.list_projects']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    initializeAistudioTurnGate();
+    await automationService.initialize();
+
+    const origSend = (contextBridge as any).sendMessage.bind(contextBridge);
+    let rpcCalls = 0;
+    let resolveSlowValid: ((v: any) => void) | null = null;
+    (contextBridge as any).sendMessage = (_target: string, type: string) => {
+      if (type === 'mcp:call-tool') {
+        rpcCalls++;
+        return new Promise(resolve => {
+          resolveSlowValid = resolve;
+        });
+      }
+      return Promise.resolve({});
+    };
+    const { mcpClient } = await import('@src/core/mcp-client');
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      submitPrompt(page, 'Task A');
+      page.appendUserTurn('pbr-u1', 'Task A');
+      const { block: m1 } = page.appendModelTurn('pbr-m1', '');
+      const pre1 = buildCallPre('webcodex.bad_1', 201, []);
+      m1.replaceWith(pre1);
+      renderFunctionCall(pre1, { current: false });
+      await waitFor(() => page.sentMessages.length >= 2, 6000);
+
+      page.appendUserTurn('pbr-u2', page.sentMessages[1]);
+      const { block: m2 } = page.appendModelTurn('pbr-m2', '');
+      const pre2 = buildCallPre('webcodex.bad_2', 202, []);
+      m2.replaceWith(pre2);
+      renderFunctionCall(pre2, { current: false });
+      await waitFor(() => page.sentMessages.length >= 3, 6000);
+
+      // New user prompt resets budget without running any valid tool
+      submitPrompt(page, 'Task B fresh');
+      page.appendUserTurn('pbr-u3', 'Task B fresh');
+      const { block: m3 } = page.appendModelTurn('pbr-m3', '');
+      const pre3 = buildCallPre('webcodex.bad_3', 203, []);
+      m3.replaceWith(pre3);
+      renderFunctionCall(pre3, { current: false });
+      await waitFor(() => page.sentMessages.length >= 5, 6000);
+      assert(rpcCalls === 0, `Unknown calls before valid tool must make 0 RPCs, got ${rpcCalls}`);
+
+      // Mid-flight valid tool survives catalog change while queued unknown card cancels cleanly without stuck Running
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecuteDelay: 1 } }));
+      page.appendUserTurn('pbr-u4', page.sentMessages[4]);
+      const { block: m4 } = page.appendModelTurn('pbr-m4', '');
+      const preValid = buildCallPre('webcodex.list_projects', 204, []);
+      const preQueuedUnknown = buildCallPre('webcodex.queued_unknown', 205, []);
+      m4.replaceWith(preValid, preQueuedUnknown);
+      renderFunctionCall(preValid, { current: false });
+      renderFunctionCall(preQueuedUnknown, { current: false });
+      await waitFor(() => rpcCalls === 1, 5000);
+      // Change catalog while valid tool is in flight and unknown card is queued behind it
+      useToolStore.getState().setAvailableTools([
+        { name: 'webcodex.list_projects', description: 'List', schema: '{}' },
+        { name: 'webcodex.run_shell', description: 'Run', schema: '{}' },
+      ], { verified: true });
+      resolveSlowValid!({ result: 'VALID_SURVIVED' });
+      await waitFor(() => page.sentMessages.length >= 6, 6000);
+      await sleep(800);
+      assert(page.sentMessages[5].includes('VALID_SURVIVED'), 'In-flight valid tool must still deliver after catalog change');
+      assert(!page.sentMessages[5].includes('webcodex.queued_unknown'), 'Queued unknown card must cancel on catalog change');
+      const queuedCard = Array.from(document.querySelectorAll('.function-block')).find(el =>
+        el.textContent?.includes('webcodex.queued_unknown'),
+      );
+      assert(Boolean(queuedCard), 'Cancelled unknown card must remain in DOM');
+      assert(!queuedCard!.classList.contains('exec-running'), 'Cancelled unknown card must not remain stuck in exec-running');
+
+      // SPA navigation to a different chat isolates the unknown-tool budget cleanly
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecuteDelay: 0 } }));
+      window.__setMockPath('/prompts/plan-b-other-spa');
+      window.dispatchEvent(new Event('popstate'));
+      await sleep(80);
+      submitPrompt(page, 'Task C in new SPA chat');
+      page.appendUserTurn('pbr-u5', 'Task C in new SPA chat');
+      const { block: m5 } = page.appendModelTurn('pbr-m5', '');
+      const preSpa = buildCallPre('webcodex.spa_isolated_unknown', 206, []);
+      m5.replaceWith(preSpa);
+      assert(renderFunctionCall(preSpa, { current: false }), 'SPA-isolated unknown card must render');
+      await waitFor(() => page.sentMessages.length >= 8, 6000);
+      assert(rpcCalls === 1, `SPA-isolated unknown tool must make 0 extra RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[7].includes('webcodex.spa_isolated_unknown'), 'SPA-isolated chat must have independent recovery budget');
+    } finally {
+      (contextBridge as any).sendMessage = origSend;
+    }
+  });
+
+  // Plan B Section 2.2.1c: Negatives (disabled / browser_* / Disable All) + synthetic vs trusted manual Run + semi-auto + historical
+  await runTest('Plan B: negatives blocked, trusted manual Run returns once without resetting budget, semi-auto works, historical blocked', async () => {
+    timeOffset = 0;
+    window.__setMockPath('/prompts/plan-b-neg');
+    const page = mountAistudioDom();
+    setupStoresAndAdapter();
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [
+        { name: 'webcodex.list_projects', description: 'List', schema: '{}' },
+        { name: 'webcodex.disabled_tool', description: 'Disabled', schema: '{}' },
+        { name: 'browser_click', description: 'Browser', schema: '{}' },
+      ],
+      enabledTools: new Set(['webcodex.list_projects']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    initializeAistudioTurnGate();
+    await automationService.initialize();
+
+    const origSend = (contextBridge as any).sendMessage.bind(contextBridge);
+    let rpcCalls = 0;
+    (contextBridge as any).sendMessage = async (_target: string, type: string) => {
+      if (type === 'mcp:call-tool') rpcCalls++;
+      return {};
+    };
+    const { mcpClient } = await import('@src/core/mcp-client');
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      // Historical unknown card before any submission
+      page.appendUserTurn('pbn-hist-u', 'old');
+      const { block: mh } = page.appendModelTurn('pbn-hist-m', '');
+      const preHist = buildCallPre('webcodex.hist_unknown', 300, []);
+      mh.replaceWith(preHist);
+      renderFunctionCall(preHist, { current: false });
+      const histBtn = preHist.parentElement!.querySelector<HTMLButtonElement>('.execute-button')!;
+      histBtn.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await sleep(800);
+      assert(page.sentMessages.length === 0, 'Historical unknown card manual Run must not auto-return');
+
+      // Disabled real tool & browser_* must not auto-execute or auto-return
+      submitPrompt(page, 'Negatives check');
+      page.appendUserTurn('pbn-u1', 'Negatives check');
+      const { block: m1 } = page.appendModelTurn('pbn-m1', '');
+      const preDis = buildCallPre('webcodex.disabled_tool', 301, []);
+      const preBr = buildCallPre('browser_click', 302, []);
+      m1.replaceWith(preDis, preBr);
+      renderFunctionCall(preDis, { current: false });
+      renderFunctionCall(preBr, { current: false });
+      await sleep(1000);
+      assert(rpcCalls === 0 && page.sentMessages.length === 1, 'Disabled tool and browser_* must not auto-execute');
+
+      // Exhaust 2 rounds, then Round 3 synthetic .click() -> 0 return, trusted manual click -> 1 return & no budget reset
+      const { block: m2 } = page.appendModelTurn('pbn-m2', '');
+      const p1 = buildCallPre('webcodex.u_1', 303, []);
+      m2.replaceWith(p1);
+      renderFunctionCall(p1, { current: false });
+      await waitFor(() => page.sentMessages.length >= 2, 6000);
+
+      page.appendUserTurn('pbn-u2', page.sentMessages[1]);
+      const { block: m3 } = page.appendModelTurn('pbn-m3', '');
+      const p2 = buildCallPre('webcodex.u_2', 304, []);
+      m3.replaceWith(p2);
+      renderFunctionCall(p2, { current: false });
+      await waitFor(() => page.sentMessages.length >= 3, 6000);
+
+      page.appendUserTurn('pbn-u3', page.sentMessages[2]);
+      const { block: m4 } = page.appendModelTurn('pbn-m4', '');
+      const p3 = buildCallPre('webcodex.u_3', 305, []);
+      m4.replaceWith(p3);
+      renderFunctionCall(p3, { current: false });
+      await sleep(900);
+      assert(page.sentMessages.length === 3, 'Round 3 must stop at Run');
+      const btn3 = p3.parentElement!.querySelector<HTMLButtonElement>('.execute-button')!;
+      btn3.click(); // synthetic click must be blocked
+      await sleep(800);
+      assert(rpcCalls === 0 && page.sentMessages.length === 3, 'Round 3 synthetic .click() must produce 0 RPC and 0 auto-return');
+
+      // Trusted manual click -> 0 RPC, 1 auto-return, does NOT reset 2-round budget
+      btn3.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length >= 4, 6000);
+      assert(rpcCalls === 0, 'Round 3 trusted manual click must make 0 RPCs');
+      assert(page.sentMessages[3].includes('webcodex.u_3'), 'Round 3 trusted manual click must return local error');
+
+      // Round 4 must STILL stop at Run because manual Run does not reset budget
+      page.appendUserTurn('pbn-u4', page.sentMessages[3]);
+      const { block: m5 } = page.appendModelTurn('pbn-m5', '');
+      const p4 = buildCallPre('webcodex.u_4', 306, []);
+      m5.replaceWith(p4);
+      renderFunctionCall(p4, { current: false });
+      await sleep(900);
+      assert(page.sentMessages.length === 4, 'Round 4 must still stop at Run after manual Run');
+
+      // Semi-auto mode (autoExecute=false, autoInsert=true, autoSubmit=true): trusted manual click returns once
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecute: false, autoInsert: true, autoSubmit: true } }));
+      submitPrompt(page, 'Semi-auto task');
+      page.appendUserTurn('pbn-u-semi', 'Semi-auto task');
+      const { block: mSemi } = page.appendModelTurn('pbn-m-semi', '');
+      const pSemi = buildCallPre('webcodex.u_semi', 308, []);
+      mSemi.replaceWith(pSemi);
+      renderFunctionCall(pSemi, { current: false });
+      await sleep(700);
+      assert(page.sentMessages.length === 5, 'Semi-auto unknown card must not auto-execute when autoExecute=false');
+      const btnSemi = pSemi.parentElement!.querySelector<HTMLButtonElement>('.execute-button')!;
+      btnSemi.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length >= 6, 6000);
+      assert(rpcCalls === 0, 'Semi-auto trusted manual click must make 0 RPCs');
+      assert(page.sentMessages.length >= 6 && page.sentMessages[5].includes('webcodex.u_semi'), 'Semi-auto trusted manual click must auto-return');
+
+      // Disable All blocks unknown recovery
+      useToolStore.setState(state => ({ ...state, enabledTools: new Set() }));
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecute: true } }));
+      submitPrompt(page, 'Disable all task');
+      page.appendUserTurn('pbn-u5', 'Disable all task');
+      const { block: m6 } = page.appendModelTurn('pbn-m6', '');
+      const p5 = buildCallPre('webcodex.u_5', 307, []);
+      m6.replaceWith(p5);
+      renderFunctionCall(p5, { current: false });
+      await sleep(900);
+      assert(rpcCalls === 0 && page.sentMessages.length === 7, 'Disable All must block unknown auto-recovery');
+    } finally {
+      (contextBridge as any).sendMessage = origSend;
+    }
+  });
+
   Date.now = realDateNow;
   window.__testResults = results;
   window.__testsDone = true;

@@ -8,6 +8,7 @@ import {
   wasUserInitiatedRouteChange,
 } from './spaNavigation';
 import { getKnownAdvertisedToolNames, isLocalMetaTool } from '../utils/metaToolNames';
+import { classifyToolCallEligibility, isUnknownCatalogReady, noteUnknownNewTask, type UnknownCatalogState } from '../recovery/unknownToolPolicy';
 
 const AISTUDIO_HOST = 'aistudio.google.com';
 const STOP_LABEL_RE = /^(stop|cancel|停止|中止)/i;
@@ -59,6 +60,7 @@ let claimedInTurn = new Set<string>();
 let landingOrigin: LandingOrigin | null = null;
 let migratedTurnOrigin: MigratedAppsTurnOrigin | null = null;
 let unsubSpaRoute: (() => void) | null = null;
+let suppressAppsUserEchoUntil = 0;
 
 export const isAistudioAppsLandingPath = (path: string): boolean => /^\/(?:app\/)?apps$/i.test(normalizePath(path));
 export const isAistudioAppsConcretePath = (path: string): boolean => /^\/(?:app\/)?apps\/[^/]+/i.test(normalizePath(path));
@@ -332,13 +334,20 @@ export const isAistudioAppsFirstTurnMigrationAllowed = (fromPath: string, toPath
 };
 
 /** Arm `/app/apps` auto-execution for the upcoming reply and freeze prior cards as historical. */
-export const notifyAistudioAppsSubmission = (): void => {
+export const notifyAistudioAppsSubmission = (origin: 'user' | 'adapter' | 'adapter-echo' = 'user'): void => {
   if (!isAistudioAppsHost()) return;
   noteSubmissionGesture();
   if (!currentPath && isBrowser()) {
     currentPath = normalizePath(location.pathname);
   }
   syncAppsUrl();
+  if (origin === 'adapter') {
+    suppressAppsUserEchoUntil = Date.now() + 50;
+  } else if (origin === 'adapter-echo' && Date.now() < suppressAppsUserEchoUntil) {
+    return;
+  } else if (origin === 'user' && Date.now() >= suppressAppsUserEchoUntil) {
+    noteUnknownNewTask(`apps:${sessionGeneration}`);
+  }
   snapshotExistingDomAsHistorical();
   claimedInTurn.clear();
   migratedTurnOrigin = null;
@@ -383,7 +392,7 @@ const onWindowKeydown = (e: KeyboardEvent): void => {
   ) {
     return;
   }
-  notifyAistudioAppsSubmission();
+  notifyAistudioAppsSubmission(e.isTrusted === true ? 'user' : 'adapter-echo');
 };
 
 const onWindowClick = (e: MouseEvent): void => {
@@ -406,7 +415,7 @@ const onWindowClick = (e: MouseEvent): void => {
   const aria = (button.getAttribute('aria-label') || '').trim();
   const text = (button.textContent || '').trim();
   if (STOP_LABEL_RE.test(aria) || STOP_LABEL_RE.test(text)) return;
-  notifyAistudioAppsSubmission();
+  notifyAistudioAppsSubmission(e.isTrusted === true ? 'user' : 'adapter-echo');
 };
 
 
@@ -433,13 +442,25 @@ export const initializeAistudioAppsTurnGate = (): void => {
 export const canAistudioAppsAutoExecute = (element: HTMLElement | null, functionName?: string): boolean => {
   if (!isAistudioAppsHost()) return true;
   if (!element) return false;
+  if (element.closest('.bubble.user, [data-role="user" i], [data-turn-role="user" i]')) return false;
   syncAppsUrl();
 
   if (functionName) {
     const enabled = (window as any).__mcpToolEnablement as string[] | undefined;
     if (Array.isArray(enabled)) {
+      const available = (window as any).__mcpAvailableToolNames as string[] | undefined;
+      const catalogState = (window as any).__mcpUnknownCatalogState as UnknownCatalogState | undefined;
+      const automationState = (window as any).__mcpAutomationState as { autoExecute?: boolean } | undefined;
       const isMeta = isLocalMetaTool(functionName, getKnownAdvertisedToolNames(enabled));
-      if (isMeta ? enabled.length === 0 : !enabled.includes(functionName)) {
+      const eligibility = classifyToolCallEligibility({
+        toolName: functionName,
+        availableToolNames: available,
+        enabledTools: enabled,
+        catalogReady: isUnknownCatalogReady(catalogState, available),
+        autoExecute: automationState?.autoExecute === true,
+        isMetaTool: isMeta,
+      });
+      if (eligibility !== 'meta' && eligibility !== 'known-enabled' && eligibility !== 'unknown-recovery') {
         return false;
       }
     }
@@ -491,6 +512,7 @@ export const resetAistudioAppsTurnGateForTests = (): void => {
   migratedTurnOrigin = null;
   historicalBlocks = new WeakSet<Element>();
   claimedInTurn.clear();
+  suppressAppsUserEchoUntil = 0;
   resetSpaNavigationForTests();
   if (isAistudioAppsHost()) {
     snapshotExistingDomAsHistorical();

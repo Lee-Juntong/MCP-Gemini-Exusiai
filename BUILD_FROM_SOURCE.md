@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">返回 README</a>
+  <a href="README.zh-CN.md">返回 README</a>
 </p>
 
 如果你希望跟随 `custom` 分支的最新提交，或自行修改与本地调试代码，可以按以下步骤从源码构建。绝大多数日常用户可直接下载 [GitHub Releases](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases) 中的预构建压缩包，无需搭建构建环境。
@@ -33,7 +33,7 @@ pnpm build
 
 成功后，项目根目录下的 `dist/` 会包含 `manifest.json`。保留这个目录供 Chrome 加载（扩展本体与通过 `npx` 启动的代理均为跨平台前端/Node 产物，Windows、macOS 与 Linux Chrome 共用同一套 `dist/`，无需按系统重新编译）。
 
-接下来回到 [README — 2. 加载已解压的扩展](README.md#2-加载已解压的扩展)，在 Chrome 中选择 `MCP-SuperAssistant-G/dist` 完成加载即可。
+接下来回到 [README — 2. 加载已解压的扩展](README.zh-CN.md#2-加载已解压的扩展)，在 Chrome 中选择 `MCP-SuperAssistant-G/dist` 完成加载即可。
 
 ## 更新源码并重新构建
 

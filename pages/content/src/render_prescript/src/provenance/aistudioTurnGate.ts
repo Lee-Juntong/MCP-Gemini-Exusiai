@@ -24,6 +24,7 @@
 
 import { createLogger } from '@extension/shared/lib/logger';
 import { getKnownAdvertisedToolNames, isLocalMetaTool } from '../utils/metaToolNames';
+import { noteUnknownNewTask } from '../recovery/unknownToolPolicy';
 import { isAistudioAppsRoute, isAistudioRawHost } from './aistudioAppsTurnGate';
 import {
   noteSubmissionGesture,
@@ -718,6 +719,10 @@ const beginSubmissionCycle = (
     cycle.submittedDraft === draft
   ) {
     return;
+  }
+
+  if (origin === 'user') {
+    noteUnknownNewTask(`aistudio:${sessionGeneration}`);
   }
 
   const baselineTurnIds = new Set(seenTurnIds);

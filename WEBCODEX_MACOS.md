@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">返回 README</a> &bull; <a href="WEBCODEX_WINDOWS.md">Windows 指南</a> &bull; <a href="WEBCODEX_LINUX.md">Linux 指南</a>
+  <a href="README.zh-CN.md">返回 README</a> &bull; <a href="WEBCODEX_WINDOWS.md">Windows 指南</a> &bull; <a href="WEBCODEX_LINUX.md">Linux 指南</a>
 </p>
 
 **通用前置与连接方式**：先安装并登录 **[WebCodex Desktop](https://github.com/yyjeqhc/webcodex)**（macOS 实测 **[v0.5.1 Apple Silicon DMG](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)**；`0.5.0` 以下如 `0.4.6` 不支持 `cli` 精简工具面），添加至少一个本地项目目录，并确认本机已安装 Node.js。以下任一方式将 `3006` 端口代理拉起后，打开网页侧栏连接设置选 **SSE**、**Server URI** 填 `http://localhost:3006/sse` 点击 **Connect**，并在 **Tools** 标签页确认 WebCodex 工具已启用即可使用。
@@ -121,7 +121,7 @@ npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config ./mcp-config.json --ou
 
    > **Homebrew `PATH` 提醒**：若通过 Homebrew 安装 RTK（`/opt/homebrew/bin/rtk`），且从桌面图标启动 WebCodex Desktop，GUI 启动环境不会读取 `~/.zshrc`。建议把 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` 写入 `~/.zshenv` 并重启（无界面 LaunchAgent 已内置常见 `PATH`）。
    >
-   > 在 `v0.5.1` `cli` 9 工具模式下，打开扩展侧栏的 [WebCodex RTK 开关](README.md#新功能与改进) 即可直接为 `run_shell` 注入 RTK 压缩规则（无需 `work_on_project`）。仅当你改用暴露了 `work_on_project` 的 `v0.5.0` 或 `adaptive` 工具面时，才需另外在 `runner.toml` 同目录新建 `rtk-instructions.md` 并挂载：
+   > 在 `v0.5.1` `cli` 9 工具模式下，打开扩展侧栏的 [WebCodex RTK 开关](README.zh-CN.md#新功能与改进) 即可直接为 `run_shell` 注入 RTK 压缩规则（无需 `work_on_project`）。仅当你改用暴露了 `work_on_project` 的 `v0.5.0` 或 `adaptive` 工具面时，才需另外在 `runner.toml` 同目录新建 `rtk-instructions.md` 并挂载：
 
    ```toml
    [instructions]

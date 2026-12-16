@@ -59,6 +59,126 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
+const schema = (properties, required = []) => ({
+  type: 'object',
+  properties,
+  ...(required.length ? { required } : {}),
+  additionalProperties: false,
+});
+
+const HYBRID_FILESYSTEM_NAMES = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'list_directory',
+  'search_files',
+  'get_file_info',
+  'create_directory',
+  'move_file',
+  'copy_file',
+  'delete_file',
+  'append_file',
+  'read_multiple_files',
+  'directory_tree',
+  'list_allowed_directories',
+  'get_metadata',
+  'set_permissions',
+];
+
+const HYBRID_WEBCODEX_CORE = [
+  'list_projects',
+  'work_on_project',
+  'search_project_texts',
+  'read_files',
+  'run_shell',
+];
+
+const HYBRID_WEBCODEX_DEFERRED = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'delete_file',
+  'move_file',
+  'list_files',
+  'search_files',
+  'run_script',
+  'git_status',
+  'git_diff',
+  'git_log',
+];
+
+/** Deterministic ordinary + WebCodex inventory used by the hybrid integration suite. */
+export const HYBRID_TOOL_DEFINITIONS = [
+  ...HYBRID_FILESYSTEM_NAMES.map(name => ({
+    name: `filesystem.${name}`,
+    description: `Filesystem ${name} for the hybrid verification inventory.`,
+    inputSchema:
+      name === 'list_allowed_directories'
+        ? schema({})
+        : name === 'write_file' || name === 'append_file' || name === 'edit_file'
+          ? schema({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content'])
+          : name === 'search_files'
+            ? schema({ path: { type: 'string' }, query: { type: 'string' } }, ['path', 'query'])
+            : schema({ path: { type: 'string' } }, ['path']),
+  })),
+  {
+    name: 'commands.run_process',
+    description: 'Run a process command for the hybrid verification inventory.',
+    inputSchema: schema(
+      { command: { type: 'string' }, args: { type: 'array', items: { type: 'string' } } },
+      ['command'],
+    ),
+  },
+  ...HYBRID_WEBCODEX_CORE.map(name => ({
+    name: `webcodex.${name}`,
+    description: `WebCodex ${name} for the hybrid verification inventory.`,
+    inputSchema:
+      name === 'list_projects'
+        ? schema({})
+        : name === 'work_on_project'
+          ? schema({ instruction: { type: 'string' }, project: { type: 'string' } }, ['instruction'])
+          : name === 'search_project_texts'
+            ? schema({ project: { type: 'string' }, query: { type: 'string' } }, ['project', 'query'])
+            : name === 'read_files'
+              ? schema(
+                  { project: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } } },
+                  ['project', 'paths'],
+                )
+              : schema({ command: { type: 'string' }, timeout_secs: { type: 'number' } }, ['command']),
+  })),
+  ...HYBRID_WEBCODEX_DEFERRED.map(name => {
+    const required =
+      name === 'apply_patch'
+        ? ['project_id', 'patch']
+        : name === 'write_file' || name === 'edit_file'
+          ? ['project_id', 'path', 'content']
+          : name === 'read_file'
+            ? ['project_id', 'path']
+            : name === 'run_script'
+              ? ['project_id', 'script']
+              : ['project_id'];
+    return {
+      name: `webcodex.${name}`,
+      description: `WebCodex ${name} for the hybrid verification inventory.`,
+      inputSchema: schema(
+        name === 'apply_patch'
+          ? { project_id: { type: 'string' }, patch: { type: 'string' } }
+          : name === 'write_file' || name === 'edit_file'
+            ? { project_id: { type: 'string' }, path: { type: 'string' }, content: { type: 'string' } }
+            : name === 'read_file'
+              ? { project_id: { type: 'string' }, path: { type: 'string' } }
+              : name === 'run_script'
+                ? { project_id: { type: 'string' }, script: { type: 'string' } }
+                : { project_id: { type: 'string' } },
+        required,
+      ),
+    };
+  }),
+];
+
+export const HYBRID_TOOL_NAMES = HYBRID_TOOL_DEFINITIONS.map(tool => tool.name);
+
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -136,13 +256,11 @@ export async function startTestMcpServer(options = {}) {
     'utf8',
   );
 
+  const activeDefinitions = options.hybrid ? HYBRID_TOOL_DEFINITIONS : TOOL_DEFINITIONS;
   const stats = {
     handshakes: 0,
     toolListRequests: 0,
-    toolCounts: {
-      [SEARCH_TOOL_NAME]: 0,
-      [READ_TOOL_NAME]: 0,
-    },
+    toolCounts: Object.fromEntries(activeDefinitions.map(tool => [tool.name, 0])),
     totalBusinessToolCalls: 0,
     toolCalls: [],
     events: [],
@@ -172,7 +290,7 @@ export async function startTestMcpServer(options = {}) {
     );
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      return { tools: TOOL_DEFINITIONS };
+      return { tools: activeDefinitions };
     });
 
     server.setRequestHandler(CallToolRequestSchema, async request => {
@@ -187,6 +305,33 @@ export async function startTestMcpServer(options = {}) {
       };
 
       try {
+        if (options.hybrid) {
+          const definition = activeDefinitions.find(tool => tool.name === toolName);
+          if (!definition) {
+            throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${toolName}`);
+          }
+          for (const key of definition.inputSchema.required || []) {
+            if (!(key in args)) {
+              throw new McpError(ErrorCode.InvalidParams, `Missing required argument: ${key}`);
+            }
+          }
+          const marker = `HYBRID_MARKER_${crypto.randomBytes(8).toString('hex')}`;
+          stats.toolCounts[toolName] = (stats.toolCounts[toolName] || 0) + 1;
+          stats.totalBusinessToolCalls += 1;
+          callRecord.ok = true;
+          callRecord.marker = marker;
+          stats.toolCalls.push(callRecord);
+          recordEvent('tool_call', { tool: toolName, args, ok: true, count: stats.toolCounts[toolName], marker });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ tool: toolName, args, marker }),
+              },
+            ],
+          };
+        }
+
         if (toolName === SEARCH_TOOL_NAME) {
           if (args && typeof args !== 'object') {
             throw new McpError(ErrorCode.InvalidParams, 'arguments must be an object');

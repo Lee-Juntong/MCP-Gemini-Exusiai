@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">返回 README</a> &bull; <a href="WEBCODEX_WINDOWS.md">Windows 指南</a> &bull; <a href="WEBCODEX_MACOS.md">macOS 指南</a>
+  <a href="README.zh-CN.md">返回 README</a> &bull; <a href="WEBCODEX_WINDOWS.md">Windows 指南</a> &bull; <a href="WEBCODEX_MACOS.md">macOS 指南</a>
 </p>
 
 本指南适用于 Linux 环境，使用独立的启动脚本 `scripts/webcodex/start-mcp-webcodex-linux.mjs`（Windows 与 macOS 继续共用 `scripts/webcodex/start-mcp-webcodex.mjs`，两者互不依赖）。通过下文任一方式启动本地 Proxy 后，打开扩展侧栏连接设置，选择 **SSE**，将 **Server URI** 填写为 `http://localhost:3006/sse`（如修改过代理端口请填实际端口）并点击 **Connect**，在 **Tools** 标签页确认 WebCodex 工具已启用即可使用。

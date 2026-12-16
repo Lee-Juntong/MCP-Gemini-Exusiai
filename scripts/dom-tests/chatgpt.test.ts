@@ -29,6 +29,8 @@ import {
 } from '@src/render_prescript/src/observer/streamObserver';
 import { useUIStore } from '@src/stores/ui.store';
 import { useToolStore } from '@src/stores/tool.store';
+import { useConnectionStore } from '@src/stores/connection.store';
+import { mcpClient } from '@src/core/mcp-client';
 import { useAdapterStore } from '@src/stores/adapter.store';
 import {
   renderFunctionCall,
@@ -527,6 +529,77 @@ async function main() {
       assert(movedPage.sentMessages.length === 0, `generic host sent ${movedPage.sentMessages.length} time(s) after route change`);
     } finally {
       movedRun.dispose();
+    }
+  });
+
+  await runTest('ChatGPT: unknown tool local error still auto-returns without three-host authority gate', async () => {
+    window.__setMockHost('chatgpt.com');
+    window.__setMockPath('/c/unknown-chatgpt');
+    const page = mountChatGptPage();
+    resetChatGptTurnGateForTests();
+    initializeChatGptTurnGate();
+
+    const adapter = new ChatGPTAdapter();
+    const noop = () => {};
+    (adapter as any).context = {
+      logger: { debug: noop, info: noop, warn: noop, error: noop },
+      eventBus: { emit: noop, on: noop, off: noop },
+      stores: { ui: useUIStore.getState(), tool: useToolStore.getState() },
+    };
+    useUIStore.setState(state => ({
+      ...state,
+      preferences: {
+        ...state.preferences,
+        autoExecute: true,
+        autoInsert: true,
+        autoSubmit: true,
+        autoExecuteDelay: 0,
+        autoInsertDelay: 0,
+        autoSubmitDelay: 0,
+      },
+    }));
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [{ name: 'webcodex.run_shell', description: 'Run shell', schema: '{}' }],
+      enabledTools: new Set(['webcodex.run_shell']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    useAdapterStore.setState(state => ({
+      ...state,
+      activeAdapterName: adapter.name,
+      lastAdapterError: null,
+      getActiveAdapter: () => ({ plugin: adapter, instance: adapter, status: 'active' }),
+    }) as any);
+    await automationService.initialize();
+
+    const runtime = (window as any).chrome.runtime;
+    const origSend = runtime.sendMessage;
+    let rpcCalls = 0;
+    runtime.sendMessage = (message: any, callback: (resp: any) => void) => {
+      if (message?.type === 'mcp:call-tool') rpcCalls++;
+      callback({ success: true, payload: {} });
+    };
+    (window as any).mcpClient = mcpClient;
+    try {
+      const pre = document.createElement('pre');
+      pre.textContent = [
+        JSON.stringify({ type: 'function_call_start', name: 'google:search', call_id: 9901 }),
+        JSON.stringify({ type: 'parameter', key: 'query', value: 'weather' }),
+        JSON.stringify({ type: 'function_call_end', call_id: 9901 }),
+      ].join('\n');
+      page.main.appendChild(pre);
+      assert(renderFunctionCall(pre, { current: false }) === true, 'ChatGPT unknown card must render');
+
+      await waitFor(() => page.sentMessages.length === 1, 6000, 'ChatGPT unknown tool error should auto-return');
+      assert(rpcCalls === 0, `ChatGPT unknown tool must make 0 RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[0].includes('Unknown MCP tool "google:search"') && page.sentMessages[0].includes('not an MCP tool'), `unexpected ChatGPT reply: ${page.sentMessages[0]}`);
+      assert(page.sentMessages[0].includes('webcodex.run_shell'), 'ChatGPT reply must list enabled tool');
+    } finally {
+      runtime.sendMessage = origSend;
     }
   });
 

@@ -32,10 +32,10 @@ const logDir = isWin
     ? path.join(os.homedir(), 'Library', 'Logs', 'mcp-superassistant')
     : path.join(os.homedir(), '.local', 'state', 'mcp-superassistant');
 
-const WIN_HEADLESS_TASK = 'McpSuperAssistantWebCodex';
-const WIN_PROXY_TASK = 'McpSuperAssistantProxy';
-const MAC_HEADLESS_LABEL = 'com.mcpsuperassistant.webcodex';
-const MAC_PROXY_LABEL = 'com.mcpsuperassistant.proxy';
+export const WIN_HEADLESS_TASK = 'McpSuperAssistantWebCodex';
+export const WIN_PROXY_TASK = 'McpSuperAssistantProxy';
+export const MAC_HEADLESS_LABEL = 'com.mcpsuperassistant.webcodex';
+export const MAC_PROXY_LABEL = 'com.mcpsuperassistant.proxy';
 
 const stripBom = text => text.replace(/^\uFEFF/, '');
 
@@ -380,13 +380,13 @@ const runPowerShell = (psScript, { dryRun = false, preview = '' } = {}) => {
   });
 };
 
-const WIN_TASK_PATH = '\\';
+export const WIN_TASK_PATH = '\\';
 
 // Windows PowerShell 5.1 treats ASCII and curly single quotes as syntax inside literals, so double them all.
-const psLiteral = value => `'${String(value).replace(/['\u2018-\u201b]/g, ch => ch + ch)}'`;
+export const psLiteral = value => `'${String(value).replace(/['\u2018-\u201b]/g, ch => ch + ch)}'`;
 
 // Encode the child command before the registration shell can expand its paths.
-const buildWinTaskArgument = innerScript =>
+export const buildWinTaskArgument = innerScript =>
   `-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${Buffer.from(innerScript, 'utf16le').toString('base64')}`;
 
 const queryWinRootTaskStates = taskNames => {
@@ -439,7 +439,7 @@ const checkWinActiveTasks = (taskNames, { dryRun = false } = {}) => {
   );
 };
 
-const escapeXml = value =>
+export const escapeXml = value =>
   String(value)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -447,7 +447,7 @@ const escapeXml = value =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
 
-const buildMacPlist = ({ label, programArgs, envVars, outLog, errLog }) => {
+export const buildMacPlist = ({ label, programArgs, envVars, outLog, errLog }) => {
   const argLines = programArgs.map(a => `    <string>${escapeXml(a)}</string>`).join('\n');
   const envLines = Object.entries(envVars)
     .map(([k, v]) => `    <key>${escapeXml(k)}</key><string>${escapeXml(v)}</string>`)
@@ -832,7 +832,9 @@ Optional env vars:
   WEBCODEX_RUNTIME_DIR, WEBCODEX_RUNNER_CONFIG, WEBCODEX_ENV_FILE, NO_START=1`);
 };
 
-(async () => {
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === scriptPath;
+
+const main = async () => {
   const args = new Set(process.argv.slice(2));
   const dryRun = args.has('--dry-run');
 
@@ -871,7 +873,11 @@ Optional env vars:
   const inv = buildProxyInvocation(info.cfgPath, info.proxyPort);
   const res = spawnSync(inv.cmd, inv.args, { stdio: 'inherit', ...inv.opts });
   process.exit(res.status ?? 0);
-})().catch(err => {
-  console.error(err?.message || err);
-  process.exit(1);
-});
+};
+
+if (isMain) {
+  main().catch(err => {
+    console.error(err?.message || err);
+    process.exit(1);
+  });
+}

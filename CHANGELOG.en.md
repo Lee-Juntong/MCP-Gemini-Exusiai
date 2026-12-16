@@ -5,10 +5,16 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a> &bull; <a href="CUSTOMIZATIONS.en.md">Technical customizations &amp; changelog</a>
+  <a href="README.md">Back to README</a> &bull; <a href="CUSTOMIZATIONS.en.md">Technical customizations &amp; changelog</a>
 </p>
 
 User-facing release history for **MCP SuperAssistant G**.
+
+### v0.3.2 (2026-12-15)
+
+- **No more freezing at "Run" on `google:search` or invented tool names.** On AI Studio (Playground & Build/Apps) and Gemini, unknown tool calls now fail fast locally with zero proxy calls, steer built-in search (such as `google:search`) back to the page's native search without resending full MCP instructions on Gemini, and cap automatic retries at 2 rounds per task to prevent loops; clicking **Run** manually still returns once across all three surfaces (including semi-auto mode), while disabled tools and `browser_*` stay strictly blocked. Large paginated MCP servers also load all pages before updating the catalog, and background refreshes no longer interrupt running calls.
+- **No more fake spinning `unknown` cards on plain JSON or cut-off streams.** Ordinary JSON snippets and drifted `{"type": "tool_call"}` blocks no longer render as stuck `unknown` loading cards; if a real MCP stream is cut off mid-way, it enters a clean stopped state with a **Raw** toggle button and never executes.
+- **Fixed Gemini Task-mode stalls on `{"tool": ..., "arguments": ...}` and other drifted shorthand blocks.** Gemini format recovery now recognizes `arguments` / `params` / `parameters`, `{name, arguments}`, and `tool_call` drift variants alongside Gemini Task-mode thinking headers and completion footers, recovering automatically instead of freezing with no Run button (while still never executing raw JSON directly).
 
 ### v0.3.1 (2026-12-11)
 

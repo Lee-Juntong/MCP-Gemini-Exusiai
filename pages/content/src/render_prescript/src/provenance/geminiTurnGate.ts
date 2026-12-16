@@ -9,6 +9,7 @@ import {
 } from "./spaNavigation";
 import { analyzeJSONSegment, extractJSONParameters, splitJSONFunctionSegments } from "../parser/jsonFunctionParser";
 import { noteGeminiNewUserTask } from "../recovery/geminiRecoveryBudget";
+import { noteUnknownNewTask } from "../recovery/unknownToolPolicy";
 import {
   findVisibleGeminiStopControl,
   isGeminiComposerEditorTarget,
@@ -625,6 +626,8 @@ const ensureGeminiGateDomObserver = (): void => {
   });
 };
 
+export const getGeminiSessionGeneration = (): number => getGeminiTurnSessionId();
+
 export const getGeminiTurnSessionId = (): number => {
   if (!isGeminiHost()) return 0;
   ensureGeminiRouteListener();
@@ -681,7 +684,10 @@ export const notifyGeminiSubmission = (
     suppressUserTaskResetUntil = Date.now() + 1500;
   }
   const isSyntheticUserEcho = submissionKind === "user" && Date.now() < suppressUserTaskResetUntil;
-  if (submissionKind === "user" && !isSyntheticUserEcho) noteGeminiNewUserTask(sessionGeneration);
+  if (submissionKind === "user" && !isSyntheticUserEcho) {
+    noteGeminiNewUserTask(sessionGeneration);
+    noteUnknownNewTask(`gemini:${sessionGeneration}`);
+  }
   const shouldStartNewTurn =
     !armed ||
     !activeSubmissionTurnId ||

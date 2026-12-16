@@ -35,6 +35,7 @@ import { useToolStore } from '@src/stores/tool.store';
 import { useAdapterStore } from '@src/stores/adapter.store';
 import { useConnectionStore } from '@src/stores/connection.store';
 import { contextBridge } from '@src/core/context-bridge';
+import { mcpClient } from '@src/core/mcp-client';
 
 declare global {
   interface Window {
@@ -50,6 +51,7 @@ const assert = (cond: unknown, msg: string): void => {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
 };
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const waitFor = async (cond: () => boolean, ms: number): Promise<boolean> => { const deadline = Date.now() + ms; while (Date.now() < deadline) { if (cond()) return true; await sleep(40); } return cond(); };
 
 const makeTrustedEvent = <T extends Event>(event: T): T => {
   (event as any).__simTrusted = true;
@@ -840,7 +842,8 @@ async function main() {
       }));
       resetAistudioAppsTurnGateForTests();
       initializeAistudioAppsTurnGate();
-      (window as any).mcpClient = mcpClient;
+      (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
       await automationService.initialize();
 
       const ta = page.editor as HTMLTextAreaElement;
@@ -1829,6 +1832,192 @@ async function main() {
       await sleep(450);
       assert(sentInPg.length === 1, 'Manual send in Playground should run');
       assert(!sentInPg[0].includes('APPS_CHIP_LEAK'), `Stale Apps chip leaked into Playground send: ${sentInPg[0]}`);
+    }
+  });
+
+
+  // Plan B Section 2.2.2a: Apps real McpClient 0 RPC, multi-card 1-round batch, 2-round cap, synthetic vs trusted manual Run, semi-auto
+  await runTest('Plan B Apps: real McpClient 0 RPC, multi-card 1-round batch, 2-round cap, synthetic vs trusted manual Run, semi-auto', async () => {
+    window.__setMockPath('/apps/plan-b-apps-pos');
+    const page = mountAistudioAppsWorkspaceDom();
+    setupStoresAndAdapter();
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [
+        { name: 'webcodex.run_shell', description: 'Run shell', schema: '{}' },
+        { name: 'webcodex.disabled_secret', description: 'Disabled', schema: '{}' },
+      ],
+      enabledTools: new Set(['webcodex.run_shell']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    initializeAistudioAppsTurnGate();
+    await automationService.initialize();
+
+    const runtime = (window as any).chrome.runtime;
+    const origSend = runtime.sendMessage;
+    let rpcCalls = 0;
+    runtime.sendMessage = (message: any, callback: (resp: any) => void) => {
+      if (message?.type === 'mcp:call-tool') rpcCalls++;
+      callback({ success: true, payload: {} });
+    };
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      // User submits a prompt to arm Apps turn gate
+      (page.editor as HTMLTextAreaElement).value = 'Build something';
+      page.editor.dispatchEvent(new Event('input', { bubbles: true }));
+      page.getSendButton()!.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length === 1, 3000);
+
+      // Round 1: two unknown cards inside one model reply bubble -> 0 RPC, 1 combined return (1 round)
+      const r1 = document.createElement('div');
+      r1.className = 'bubble model';
+      r1.setAttribute('data-turn-id', 'apps-pb-r1');
+      const pre1 = document.createElement('pre');
+      pre1.setAttribute('data-block-id', 'apps-pb-1');
+      pre1.textContent = [
+        JSON.stringify({ type: 'function_call_start', name: 'google:search', call_id: 501 }),
+        JSON.stringify({ type: 'function_call_end', call_id: 501 }),
+        JSON.stringify({ type: 'function_call_start', name: 'webcodex.fake_a', call_id: 502 }),
+        JSON.stringify({ type: 'function_call_end', call_id: 502 }),
+      ].join('\n');
+      r1.appendChild(pre1);
+      page.chatPane.appendChild(r1);
+      assert(renderFunctionCall(pre1, { current: false }), 'Apps Round 1 cards must render');
+      await waitFor(() => page.sentMessages.length >= 2, 6000);
+      assert(rpcCalls === 0, `Apps Round 1 must make 0 RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[1].includes('google:search') && page.sentMessages[1].includes('webcodex.fake_a'), 'Apps Round 1 must return both unknown errors');
+      assert(!page.sentMessages[1].includes('webcodex.disabled_secret'), 'Apps Round 1 must not leak disabled tool');
+
+      // Round 2: another unknown card -> 0 RPC, 1 auto-return
+      const r2 = document.createElement('div');
+      r2.className = 'bubble model';
+      r2.setAttribute('data-turn-id', 'apps-pb-r2');
+      const pre2 = makeJsonlPre('apps-pb-2', 'webcodex.fake_b', 503, {});
+      r2.appendChild(pre2);
+      page.chatPane.appendChild(r2);
+      assert(renderFunctionCall(pre2, { current: false }), 'Apps Round 2 card must render');
+      await waitFor(() => page.sentMessages.length >= 3, 6000);
+      assert(rpcCalls === 0, `Apps Round 2 must make 0 RPCs, got ${rpcCalls}`);
+
+      // Round 3: budget exhausted -> stops at Run
+      const r3 = document.createElement('div');
+      r3.className = 'bubble model';
+      r3.setAttribute('data-turn-id', 'apps-pb-r3');
+      const pre3 = makeJsonlPre('apps-pb-3', 'webcodex.fake_c', 504, {});
+      r3.appendChild(pre3);
+      page.chatPane.appendChild(r3);
+      assert(renderFunctionCall(pre3, { current: false }), 'Apps Round 3 card must render');
+      await sleep(1000);
+      assert(page.sentMessages.length === 3, `Apps Round 3 must stop at Run, got ${page.sentMessages.length}`);
+
+      const btn3 = r3.querySelector<HTMLButtonElement>('.execute-button')!;
+      btn3.click(); // synthetic click -> 0 RPC, 0 return
+      await sleep(800);
+      assert(rpcCalls === 0 && page.sentMessages.length === 3, 'Apps Round 3 synthetic click must produce 0 RPC and 0 return');
+
+      // Trusted manual click -> 0 RPC, 1 return, does NOT reset budget
+      btn3.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length >= 4, 6000);
+      assert(rpcCalls === 0, 'Apps trusted manual click must make 0 RPCs');
+      assert(page.sentMessages[3].includes('webcodex.fake_c'), 'Apps trusted manual click must return local error');
+
+      // Round 4 still stops at Run
+      const r4 = document.createElement('div');
+      r4.className = 'bubble model';
+      r4.setAttribute('data-turn-id', 'apps-pb-r4');
+      const pre4 = makeJsonlPre('apps-pb-4', 'webcodex.fake_d', 505, {});
+      r4.appendChild(pre4);
+      page.chatPane.appendChild(r4);
+      renderFunctionCall(pre4, { current: false });
+      await sleep(900);
+      assert(page.sentMessages.length === 4, 'Apps Round 4 must still stop at Run after manual Run');
+
+      // Semi-auto mode (autoExecute=false, autoInsert=true, autoSubmit=true) trusted manual click returns once
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecute: false, autoInsert: true, autoSubmit: true } }));
+      const btn4 = r4.querySelector<HTMLButtonElement>('.execute-button')!;
+      btn4.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length >= 5, 6000);
+      assert(rpcCalls === 0 && page.sentMessages[4].includes('webcodex.fake_d'), 'Apps semi-auto trusted manual click must return once with 0 RPC');
+    } finally {
+      runtime.sendMessage = origSend;
+    }
+  });
+
+  // Plan B Section 2.2.2b: Apps negatives (user bubble / orphan card / disabled / browser_* / Disable All)
+  await runTest('Plan B Apps: user bubble, orphan card, disabled tool, browser_*, and Disable All produce 0 execution and 0 return', async () => {
+    window.__setMockPath('/apps/plan-b-apps-neg');
+    const page = mountAistudioAppsWorkspaceDom();
+    setupStoresAndAdapter();
+    useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [
+        { name: 'webcodex.run_shell', description: 'Run shell', schema: '{}' },
+        { name: 'webcodex.disabled_tool', description: 'Disabled', schema: '{}' },
+        { name: 'browser_click', description: 'Browser', schema: '{}' },
+      ],
+      enabledTools: new Set(['webcodex.run_shell']),
+      catalogListVerified: true,
+      enablementLoadedOk: true,
+      isRefreshingCatalog: false,
+      isLoadingEnablement: false,
+    }));
+    initializeAistudioAppsTurnGate();
+    await automationService.initialize();
+
+    const runtime = (window as any).chrome.runtime;
+    const origSend = runtime.sendMessage;
+    let rpcCalls = 0;
+    runtime.sendMessage = (message: any, callback: (resp: any) => void) => {
+      if (message?.type === 'mcp:call-tool') rpcCalls++;
+      callback({ success: true, payload: {} });
+    };
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      (page.editor as HTMLTextAreaElement).value = 'Negatives check';
+      page.editor.dispatchEvent(new Event('input', { bubbles: true }));
+      page.getSendButton()!.dispatchEvent(makeTrustedEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      await waitFor(() => page.sentMessages.length === 1, 3000);
+
+      const userBubble = document.createElement('div');
+      userBubble.className = 'bubble user';
+      const preUser = makeJsonlPre('apps-neg-user', 'webcodex.fake_user', 511, {});
+      userBubble.appendChild(preUser);
+      page.chatPane.appendChild(userBubble);
+
+      const preOrphan = makeJsonlPre('apps-neg-orphan', 'webcodex.fake_orphan', 512, {});
+      document.body.appendChild(preOrphan);
+
+      const modelBubble = document.createElement('div');
+      modelBubble.className = 'bubble model';
+      modelBubble.setAttribute('data-turn-id', 'apps-neg-m1');
+      const preDis = makeJsonlPre('apps-neg-dis', 'webcodex.disabled_tool', 513, {});
+      const preBr = makeJsonlPre('apps-neg-br', 'browser_click', 514, {});
+      modelBubble.append(preDis, preBr);
+      page.chatPane.appendChild(modelBubble);
+
+      renderFunctionCall(preUser, { current: false });
+      renderFunctionCall(preOrphan, { current: false });
+      renderFunctionCall(preDis, { current: false });
+      renderFunctionCall(preBr, { current: false });
+      await sleep(1100);
+      assert(rpcCalls === 0 && page.sentMessages.length === 1, 'User bubble, orphan, disabled, and browser_* must not execute or return');
+
+      // Disable All blocks unknown recovery
+      useToolStore.setState(state => ({ ...state, enabledTools: new Set() }));
+      const preAllOff = makeJsonlPre('apps-neg-off', 'webcodex.fake_off', 515, {});
+      modelBubble.appendChild(preAllOff);
+      renderFunctionCall(preAllOff, { current: false });
+      await sleep(900);
+      assert(rpcCalls === 0 && page.sentMessages.length === 1, 'Disable All must block unknown recovery on Apps');
+    } finally {
+      runtime.sendMessage = origSend;
     }
   });
 

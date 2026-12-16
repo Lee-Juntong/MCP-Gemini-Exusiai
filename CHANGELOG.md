@@ -5,10 +5,16 @@
 </p>
 
 <p align="center">
-  <a href="README.md">返回 README</a> &bull; <a href="CUSTOMIZATIONS.md">技术定制与内部更新日志</a>
+  <a href="README.zh-CN.md">返回 README</a> &bull; <a href="CUSTOMIZATIONS.md">技术定制与内部更新日志</a>
 </p>
 
 以下列出 **MCP SuperAssistant G** 各版本的面向用户更新说明。
+
+### v0.3.2（2026-12-15）
+
+- **不再因 `google:search` 或编造工具名卡死在「运行」。** 在 AI Studio（Playground / Build Apps）与 Gemini 上，不存在的工具调用会直接本地报错并回传可用工具清单（0 次远端代理调用），对 `google:search` 等网页原生搜索给出专属提示且不在 Gemini 重复塞入完整指令，每任务最多自动纠偏 2 轮防死循环，第 3 轮停在「运行」且三端手动点击「运行」（含半自动模式）均可正常回传，禁用工具与 `browser_*` 继续严格拦截；同时支持大型 MCP 服务端完整翻页拉取工具，后台心跳刷新不再误打断运行中的工具。
+- **普通 JSON 与中途截断流不再冒出转圈的 `unknown` 假卡片。** 普通 JSON 与 `{"type": "tool_call"}` 漂移块不再被误渲染成卡死的 `unknown` 加载卡片；真实 MCP 流式输出中途截断时，清晰进入中断态并提供「查看原文」按钮（0 误执行）。
+- **修复 Gemini 任务模式下 `{"tool": ..., "arguments": ...}` 等格式漂移卡死无提示。** Gemini 格式自愈新增兼容 `arguments` / `params` / `parameters`、`{name, arguments}` 与 `tool_call` 漂移写法，并适配 Task 模式的思考折叠栏与「已完成」状态条，不再静默卡住且无按钮（仍绝不直接执行裸 JSON）。
 
 ### v0.3.1（2026-12-11）
 

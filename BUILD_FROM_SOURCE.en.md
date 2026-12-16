@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a>
+  <a href="README.md">Back to README</a>
 </p>
 
 Follow these steps if you want to track the latest commits on the `custom` branch or modify and debug the extension locally. Most users can simply download the prebuilt `.zip` from [GitHub Releases](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases) without setting up a build environment.
@@ -33,7 +33,7 @@ pnpm build
 
 After the build, the project's `dist/` directory contains `manifest.json`. Keep this directory in place for Chrome to load (both the extension bundle and the `npx`-launched proxy are cross-platform across Windows, macOS, and Linux Chrome without OS-specific builds).
 
-Next, return to [README — 2. Load the unpacked extension](README.en.md#2-load-the-unpacked-extension) and select `MCP-SuperAssistant-G/dist` in Chrome.
+Next, return to [README — 2. Load the unpacked extension](README.md#2-load-the-unpacked-extension) and select `MCP-SuperAssistant-G/dist` in Chrome.
 
 ## Update and rebuild
 

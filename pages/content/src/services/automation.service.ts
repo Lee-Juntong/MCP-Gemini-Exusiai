@@ -24,6 +24,18 @@ import {
 } from '../render_prescript/src/provenance/conversationRoute';
 import { getKnownAdvertisedToolNames, isLocalMetaTool } from '../render_prescript/src/utils/metaToolNames';
 import { isGeminiHost, markGeminiToolResultSent } from '../render_prescript/src/provenance/geminiTurnGate';
+import { isAistudioAppsHost } from '../render_prescript/src/provenance/aistudioAppsTurnGate';
+import {
+  hasNonBrowserToolName,
+  isUnknownCatalogReady,
+  isUnknownRecoveryDetail,
+  markUnknownRecoveryRoundDelivered,
+  releaseUnknownRecoveryRound,
+  takeUnknownRecoveryAuthority,
+  type UnknownCatalogState,
+  type UnknownRecoveryAuthority,
+  type UnknownRecoveryHost,
+} from '../render_prescript/src/recovery/unknownToolPolicy';
 import { canAutoRecover, consumeAutoRecovery } from '../render_prescript/src/recovery/geminiRecoveryBudget';
 import { showGeminiRecoveryManualEntry } from '../render_prescript/src/recovery/geminiShorthandRecovery';
 import { takeGeminiRecoveryAuthority, type GeminiRecoveryAuthority } from '../render_prescript/src/recovery/geminiRecoveryAuthority';
@@ -68,11 +80,13 @@ let storeRefs: {
   getCurrentAdapterState: (() => Promise<any>) | null;
   getEnabledTools: (() => Promise<Set<string>>) | null;
   getAvailableToolNames: (() => Promise<Set<string>>) | null;
+  getUnknownCatalogState: (() => Promise<UnknownCatalogState>) | null;
 } = {
   getUserPreferences: null,
   getCurrentAdapterState: null,
   getEnabledTools: null,
   getAvailableToolNames: null,
+  getUnknownCatalogState: null,
 };
 
 // Initialize store access functions
@@ -113,6 +127,21 @@ async function initializeStoreAccess() {
     storeRefs.getAvailableToolNames = async () => {
       const { useToolStore } = await import('../stores/tool.store');
       return new Set(useToolStore.getState().availableTools.map(tool => tool.name));
+    };
+
+    storeRefs.getUnknownCatalogState = async () => {
+      const { useToolStore } = await import('../stores/tool.store');
+      const { useConnectionStore } = await import('../stores/connection.store');
+      const toolState = useToolStore.getState();
+      const connState = useConnectionStore.getState();
+      return {
+        catalogListVerified: toolState.catalogListVerified,
+        enablementLoadedOk: toolState.enablementLoadedOk,
+        isLoadingEnablement: toolState.isLoadingEnablement,
+        isRefreshingCatalog: toolState.isRefreshingCatalog,
+        catalogRevision: toolState.catalogRevision,
+        connected: connState.status === 'connected',
+      };
     };
 
     logger.debug('[AutomationService] Store access functions initialized');
@@ -203,6 +232,7 @@ export class AutomationService {
   private cancelledContexts = new WeakSet<ToolExecutionCompleteDetail>();
   private activeEffects = new Map<ToolExecutionCompleteDetail, 'insert' | 'submit'>();
   private trackedContexts = new Set<ToolExecutionCompleteDetail>();
+  private unknownAuthorities = new WeakMap<ToolExecutionCompleteDetail, UnknownRecoveryAuthority>();
   // AI Studio logical delivery: one insert/submit per actual invocation, even if a remount or the
   // page redisplay path dispatches the same completion several times. Keyed by the renderer's
   // invocation id (page session + turn identity + call id), never by DOM card id.
@@ -319,6 +349,11 @@ export class AutomationService {
     this.loggedDuplicateInvocations.clear();
 
     this.isInitialized = false;
+    if (typeof window !== 'undefined') {
+      delete (window as any).__mcpUnknownCatalogState;
+      delete (window as any).__mcpAvailableToolNames;
+      delete (window as any).__mcpToolEnablement;
+    }
     cleanupGeminiShorthandRecovery();
     logger.debug('[AutomationService] Automation service cleaned up');
   }
@@ -361,10 +396,21 @@ export class AutomationService {
     try {
       const { useUIStore } = await import('../stores/ui.store');
       const { useToolStore } = await import('../stores/tool.store');
+      const { useConnectionStore } = await import('../stores/connection.store');
 
       const publishToolEnablement = (enabled: Set<string>, available: Array<{ name: string }>) => {
+        const toolState = useToolStore.getState();
+        const connState = useConnectionStore.getState();
         (window as any).__mcpToolEnablement = Array.from(enabled);
         (window as any).__mcpAvailableToolNames = available.map(tool => tool.name);
+        (window as any).__mcpUnknownCatalogState = {
+          catalogListVerified: toolState.catalogListVerified,
+          enablementLoadedOk: toolState.enablementLoadedOk,
+          isLoadingEnablement: toolState.isLoadingEnablement,
+          isRefreshingCatalog: toolState.isRefreshingCatalog,
+          catalogRevision: toolState.catalogRevision,
+          connected: connState.status === 'connected',
+        } satisfies UnknownCatalogState;
       };
       publishToolEnablement(useToolStore.getState().enabledTools, useToolStore.getState().availableTools);
       let previousEnabled = new Set(useToolStore.getState().enabledTools);
@@ -397,6 +443,13 @@ export class AutomationService {
           }
           previousEnabled = new Set(state.enabledTools);
           publishToolEnablement(state.enabledTools, state.availableTools);
+          void this.exposeAutomationStateToWindow();
+        }),
+      );
+      this.storeUnsubscribers.push(
+        useConnectionStore.subscribe(() => {
+          const toolState = useToolStore.getState();
+          publishToolEnablement(toolState.enabledTools, toolState.availableTools);
           void this.exposeAutomationStateToWindow();
         }),
       );
@@ -780,6 +833,68 @@ export class AutomationService {
 
     // Recovery authorization is private: the renderer recorded it against this exact event object.
     const recoveryAuthority = takeGeminiRecoveryAuthority(detail);
+    const wasUnknownDetail = isUnknownRecoveryDetail(detail);
+    const unknownAuthority = takeUnknownRecoveryAuthority(detail);
+    if (wasUnknownDetail && !unknownAuthority) {
+      logger.debug('[AutomationService] Dropping replayed unknown-tool recovery event');
+      return;
+    }
+    const releaseAutoUnknown = () => {
+      if (
+        unknownAuthority?.mode === 'auto' &&
+        unknownAuthority.chainKey &&
+        unknownAuthority.roundKey &&
+        unknownAuthority.holderId
+      ) {
+        releaseUnknownRecoveryRound(
+          unknownAuthority.chainKey,
+          unknownAuthority.roundKey,
+          unknownAuthority.holderId,
+        );
+      }
+    };
+    let unknownDelivered = false;
+    if (unknownAuthority) {
+      if (
+        detail.functionName !== unknownAuthority.toolName ||
+        detail.callId !== unknownAuthority.callId ||
+        (detail.invocationId ?? null) !== (unknownAuthority.invocationId ?? null) ||
+        detail.result !== unknownAuthority.resultText
+      ) {
+        logger.debug('[AutomationService] Dropping tampered unknown-tool recovery detail');
+        releaseAutoUnknown();
+        return;
+      }
+      try {
+        Object.defineProperties(detail, {
+          result: { value: unknownAuthority.resultText, writable: false, configurable: false, enumerable: true },
+          functionName: { value: unknownAuthority.toolName, writable: false, configurable: false, enumerable: true },
+        });
+      } catch {
+        // Ignore if already non-configurable
+      }
+      this.unknownAuthorities.set(detail, unknownAuthority);
+    } else if ((isAistudioHost() || isAistudioAppsHost() || isGeminiHost()) && detail.functionName) {
+      const enabledTools = await storeRefs.getEnabledTools?.();
+      const availableTools = await storeRefs.getAvailableToolNames?.();
+      const isMeta = isLocalMetaTool(
+        detail.functionName,
+        availableTools && availableTools.size > 0 ? availableTools : enabledTools,
+      );
+      if (
+        !isMeta &&
+        !detail.functionName.startsWith('browser_') &&
+        availableTools &&
+        availableTools.size > 0 &&
+        !availableTools.has(detail.functionName) &&
+        (!enabledTools || !enabledTools.has(detail.functionName))
+      ) {
+        logger.debug('[AutomationService] Dropping unauthorized unknown-tool completion on guarded host', {
+          functionName: detail.functionName,
+        });
+        return;
+      }
+    }
 
     const arrivalHref = typeof window !== 'undefined' ? window.location.href : '';
     const originHref = detail.originHref || arrivalHref;
@@ -787,6 +902,7 @@ export class AutomationService {
       detail.turnSessionId !== undefined ? detail.turnSessionId : getCurrentConversationSessionId();
     if (detail.provenance?.host === 'aistudio' && !isAistudioHost()) {
       logger.debug('[AutomationService] Dropping AI Studio Playground result after leaving Playground');
+      releaseAutoUnknown();
       return;
     }
     if (
@@ -799,6 +915,7 @@ export class AutomationService {
         originHref: detail.originHref,
         currentHref: arrivalHref,
       });
+      releaseAutoUnknown();
       return;
     }
 
@@ -879,6 +996,10 @@ export class AutomationService {
         if (insertSuccess) {
           this.markInvocationDelivered(detail.invocationId);
           this.captureInsertedComposer(detail);
+          if (unknownAuthority?.mode === 'auto' && unknownAuthority.chainKey && unknownAuthority.roundKey) {
+            markUnknownRecoveryRoundDelivered(unknownAuthority.chainKey, unknownAuthority.roundKey);
+            unknownDelivered = true;
+          }
         }
         if (
           isGeminiHost() &&
@@ -917,6 +1038,9 @@ export class AutomationService {
     } catch (error) {
       logger.error('[AutomationService] Error handling tool execution complete:', error);
     } finally {
+      if (!unknownDelivered) {
+        releaseAutoUnknown();
+      }
       this.pendingInserts.delete(detail);
       // Never leave an orphaned composer snapshot behind when no auto-submit batch is active
       // (e.g. insert failed, autoSubmit was turned off during delay, or context invalidated).
@@ -1006,6 +1130,60 @@ export class AutomationService {
       return false;
     }
 
+    const unknownAuth = this.unknownAuthorities.get(detail);
+    if (unknownAuth) {
+      const currentHost: UnknownRecoveryHost | null = isAistudioHost()
+        ? 'aistudio'
+        : isAistudioAppsHost()
+          ? 'aistudio-apps'
+          : isGeminiHost()
+            ? 'gemini'
+            : null;
+      if (currentHost !== unknownAuth.host) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (detail.functionName !== unknownAuth.toolName || detail.result !== unknownAuth.resultText) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (unknownAuth.mode === 'auto' && !preferences.autoExecute) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      const catalogState = await storeRefs.getUnknownCatalogState?.();
+      const enabledTools = await storeRefs.getEnabledTools?.();
+      const availableTools = await storeRefs.getAvailableToolNames?.();
+      if (
+        !catalogState ||
+        !enabledTools ||
+        enabledTools.size === 0 ||
+        !availableTools ||
+        !isUnknownCatalogReady(catalogState, availableTools) ||
+        catalogState.catalogRevision !== unknownAuth.catalogRevision ||
+        unknownAuth.toolName.startsWith('browser_') ||
+        isLocalMetaTool(unknownAuth.toolName, availableTools) ||
+        enabledTools.has(unknownAuth.toolName) ||
+        availableTools.has(unknownAuth.toolName)
+      ) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (currentHost === 'aistudio') {
+        if (!isAistudioDeliveryAuthorized(detail.provenance, detail.invocationId, detail.callId)) {
+          this.markContextCancelled(detail);
+          return false;
+        }
+        return true;
+      }
+      const curHref = typeof window !== 'undefined' ? window.location.href : '';
+      if (detail.originHref && curHref && !isSameConversationContext(detail.originHref, curHref, detail.turnSessionId)) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      return true;
+    }
+
     if (!isAistudioHost()) {
       if (detail.provenance?.host === 'aistudio') {
         this.markContextCancelled(detail);
@@ -1071,6 +1249,61 @@ export class AutomationService {
     if (!flagOn) {
       this.markContextCancelled(detail);
       return false;
+    }
+
+    const unknownAuth = this.unknownAuthorities.get(detail);
+    if (unknownAuth) {
+      const currentHost: UnknownRecoveryHost | null = isAistudioHost()
+        ? 'aistudio'
+        : isAistudioAppsHost()
+          ? 'aistudio-apps'
+          : isGeminiHost()
+            ? 'gemini'
+            : null;
+      if (currentHost !== unknownAuth.host) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (detail.functionName !== unknownAuth.toolName || detail.result !== unknownAuth.resultText) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (unknownAuth.mode === 'auto' && state?.autoExecute !== true) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      const catalogState = (window as any).__mcpUnknownCatalogState as UnknownCatalogState | undefined;
+      const enabledTools = (window as any).__mcpToolEnablement as string[] | undefined;
+      const availableTools = (window as any).__mcpAvailableToolNames as string[] | undefined;
+      if (
+        !catalogState ||
+        !Array.isArray(enabledTools) ||
+        enabledTools.length === 0 ||
+        !Array.isArray(availableTools) ||
+        !isUnknownCatalogReady(catalogState, availableTools) ||
+        catalogState.catalogRevision !== unknownAuth.catalogRevision ||
+        unknownAuth.toolName.startsWith('browser_') ||
+        isLocalMetaTool(unknownAuth.toolName, availableTools) ||
+        enabledTools.includes(unknownAuth.toolName) ||
+        availableTools.includes(unknownAuth.toolName) ||
+        !hasNonBrowserToolName(availableTools)
+      ) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      if (currentHost === 'aistudio') {
+        if (!isAistudioDeliveryAuthorized(detail.provenance, detail.invocationId, detail.callId)) {
+          this.markContextCancelled(detail);
+          return false;
+        }
+        return true;
+      }
+      const curHref = typeof window !== 'undefined' ? window.location.href : '';
+      if (detail.originHref && curHref && !isSameConversationContext(detail.originHref, curHref, detail.turnSessionId)) {
+        this.markContextCancelled(detail);
+        return false;
+      }
+      return true;
     }
 
     if (!isAistudioHost()) {
@@ -2053,6 +2286,7 @@ export class AutomationService {
       if (automationState) {
         const enabledTools = await storeRefs.getEnabledTools?.();
         const availableTools = await storeRefs.getAvailableToolNames?.();
+        const unknownCatalogState = await storeRefs.getUnknownCatalogState?.();
         const windowState = {
           ...automationState,
           enabledTools: enabledTools ? Array.from(enabledTools) : [],
@@ -2060,6 +2294,7 @@ export class AutomationService {
         (window as any).__mcpAutomationState = windowState;
         if (enabledTools) (window as any).__mcpToolEnablement = Array.from(enabledTools);
         if (availableTools) (window as any).__mcpAvailableToolNames = Array.from(availableTools);
+        if (unknownCatalogState) (window as any).__mcpUnknownCatalogState = unknownCatalogState;
         logger.debug('[AutomationService] Exposed automation state to window:', windowState);
       }
     } catch (error) {

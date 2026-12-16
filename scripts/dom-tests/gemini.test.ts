@@ -32,6 +32,7 @@ import { resetGeminiShorthandRecoveryForTests } from '@src/render_prescript/src/
 import { resetGeminiRecoveryBudgetForTests } from '@src/render_prescript/src/recovery/geminiRecoveryBudget';
 import { GEMINI_RECOVERY_INSTRUCTIONS_KEY, GEMINI_RECOVERY_NOTE_TEXT, resolveGeminiRecoveryInstructions } from '@src/services/gemini-shorthand-recovery.service';
 import { buildUnknownToolError } from '@src/core/metaTools';
+import { mcpClient } from '@src/core/mcp-client';
 import { buildLocalUnknownToolErrorMeta, classifyThrownToolError } from '@extension/shared';
 import { getPreviousExecution, generateContentSignature } from '@src/render_prescript/src/mcpexecute/storage';
 
@@ -221,7 +222,12 @@ const installRecoveryTools = (): void => {
       },
     ] as any,
     enabledTools: new Set(['webcodex.run_shell', 'webcodex.read_files']),
+    catalogListVerified: true,
+    enablementLoadedOk: true,
+    isRefreshingCatalog: false,
+    isLoadingEnablement: false,
   }));
+  useConnectionStore.setState(state => ({ ...state, status: 'connected' }));
 };
 
 const makeLocalUnknownToolError = (toolName: string): Error => {
@@ -5141,7 +5147,7 @@ async function main() {
     });
     const badTwo = document.createElement('pre');
     badTwo.textContent = JSON.stringify({
-      tool: 'webcodex.read_file',
+      tool: 'webcodex.read_files',
       args: { project: '~p1', paths: ['missing.txt'] },
     });
     // Partial JSON first: no hint may appear until the block is complete.
@@ -5442,6 +5448,7 @@ async function main() {
     const known = new Set(['webcodex.run_shell', 'webcodex.read_files']);
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string, args: any) => {
         if (!known.has(name)) throw makeLocalUnknownToolError(name);
         transportCalls.push(`${name}:${String(args?.command ?? '')}`);
@@ -5653,6 +5660,7 @@ async function main() {
     const calls: string[] = [];
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string, args: any) => {
         calls.push(String(args?.command ?? args?.project_id ?? name));
         if (name === 'webcodex.read_file') throw makeLocalUnknownToolError(name);
@@ -5885,6 +5893,7 @@ async function main() {
 
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string) => {
         throw makeLocalUnknownToolError(name);
       },
@@ -6032,6 +6041,7 @@ async function main() {
 
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string) => {
         throw makeLocalUnknownToolError(name);
       },
@@ -6131,6 +6141,7 @@ async function main() {
 
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string) => {
         throw makeLocalUnknownToolError(name);
       },
@@ -6178,11 +6189,14 @@ async function main() {
       const draft = 'unfinished follow-up';
       (window as any).mcpClient = {
         isReady: () => true,
-        callTool: async (name: string) => {
+        createLocalUnknownToolError: (name: string) => {
           if (scenario === 'existing draft') {
             page.editor.textContent = draft;
             page.editor.dispatchEvent(new Event('input', { bubbles: true }));
           }
+          return makeLocalUnknownToolError(name);
+        },
+        callTool: async (name: string) => {
           throw makeLocalUnknownToolError(name);
         },
       };
@@ -6233,6 +6247,7 @@ async function main() {
 
     (window as any).mcpClient = {
       isReady: () => true,
+      createLocalUnknownToolError: (name: string) => makeLocalUnknownToolError(name),
       callTool: async (name: string) => {
         throw makeLocalUnknownToolError(name);
       },
@@ -7263,6 +7278,639 @@ async function main() {
         `${caseName}: expected order P1 -> P2 -> ChipA -> ChipB, got: ${JSON.stringify(msg)}`,
       );
     }
+  });
+
+
+  // Plan B Section 2.2.3: Gemini real McpClient 0 RPC, 2-round cap, synthetic vs clickTrusted manual Run without budget reset, semi-auto, independent from full-instruction budget
+  await runTest('Plan B Gemini: real McpClient 0 RPC, 2-round cap, synthetic vs clickTrusted manual Run, semi-auto, independent recovery budget', async () => {
+    window.__setMockPath('/app/plan-b-gemini');
+    const page = mountGeminiDom();
+    setupGeminiAdapter();
+    installRecoveryTools();
+    initializeGeminiTurnGate();
+    await automationService.initialize();
+    startDirectMonitoring();
+
+    const runtime = (window as any).chrome.runtime;
+    const origSend = runtime.sendMessage;
+    let rpcCalls = 0;
+    runtime.sendMessage = (message: any, callback: (resp: any) => void) => {
+      if (message?.type === 'mcp:call-tool') rpcCalls++;
+      callback({ success: true, payload: {} });
+    };
+    (mcpClient as any).isInitialized = true;
+    (window as any).mcpClient = mcpClient;
+    try {
+      // User prompt
+      page.editor.textContent = 'Plan B Gemini test';
+      page.editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      page.editor.textContent = '';
+      page.editor.dispatchEvent(new Event('input', { bubbles: true }));
+
+      const appendUnknownResp = (id: string, toolName: string, callId: number) => {
+        const resp = document.createElement('model-response');
+        resp.id = id;
+        const pre = document.createElement('pre');
+        pre.setAttribute('data-block-id', id);
+        pre.textContent = [
+          JSON.stringify({ type: 'function_call_start', name: toolName, call_id: callId }),
+          JSON.stringify({ type: 'function_call_end', call_id: callId }),
+        ].join('\n');
+        resp.appendChild(pre);
+        document.body.appendChild(resp);
+        assert(renderFunctionCall(pre, { current: false }) === true, `${id} must render`);
+        return resp;
+      };
+
+  // Round 1 -> 0 RPC, auto-returns concise native-search error WITHOUT re-inserting full MCP instructions
+      const r1 = appendUnknownResp('pb-gem-r1', 'google:search', 701);
+      await waitFor(() => page.sentMessages.length >= 1, 7000, 'Gemini Round 1 unknown did not auto-return');
+      assert(rpcCalls === 0, `Gemini Round 1 must make 0 RPCs, got ${rpcCalls}`);
+      assert(
+        page.sentMessages[0].includes('Unknown MCP tool "google:search"') &&
+          page.sentMessages[0].includes('not an MCP tool'),
+        'Gemini Round 1 must include native-search google:search error',
+      );
+      assert(
+        !page.sentMessages[0].includes(GEMINI_RECOVERY_NOTE_TEXT),
+        'Gemini Round 1 native-search error must NOT re-insert full MCP instructions or consume the 1-time recovery budget',
+      );
+      assert(
+        r1.querySelector('[data-mcp-recovery-manual]') === null,
+        'Gemini Round 1 native-search card must not show a manual full-instruction resend banner',
+      );
+
+      // Round 2 -> 0 RPC, auto-returns AND triggers the preserved 1-time full-instruction recovery budget
+      appendUnknownResp('pb-gem-r2', 'webcodex.fake_gem_2', 702);
+      await waitFor(() => page.sentMessages.length >= 2, 7000, 'Gemini Round 2 unknown did not auto-return');
+      assert(rpcCalls === 0, `Gemini Round 2 must make 0 RPCs, got ${rpcCalls}`);
+      assert(page.sentMessages[1].includes('webcodex.fake_gem_2'), 'Gemini Round 2 must include error');
+      assert(
+        page.sentMessages[1].includes(GEMINI_RECOVERY_NOTE_TEXT),
+        'Gemini Round 2 genuine unknown MCP tool must still receive the preserved 1-time full-instruction recovery',
+      );
+
+      // Round 3 -> stops at Run
+      const r3 = appendUnknownResp('pb-gem-r3', 'webcodex.fake_gem_3', 703);
+      await sleep(1100);
+      assert(page.sentMessages.length === 2, `Gemini Round 3 must stop at Run, got ${page.sentMessages.length}`);
+
+      // Synthetic .click() -> 0 RPC, 0 return
+      const btn3 = r3.querySelector<HTMLButtonElement>('.execute-button')!;
+      btn3.click();
+      await sleep(800);
+      assert(rpcCalls === 0 && page.sentMessages.length === 2, 'Gemini Round 3 synthetic .click() must produce 0 RPC and 0 return');
+
+      // Trusted manual click (clickTrusted) -> 0 RPC, 1 return, does NOT reset budget
+      clickTrusted(btn3);
+      await waitFor(() => page.sentMessages.length >= 3, 7000, 'Gemini Round 3 clickTrusted did not auto-return');
+      assert(rpcCalls === 0, 'Gemini clickTrusted must make 0 RPCs');
+      assert(page.sentMessages[2].includes('webcodex.fake_gem_3'), 'Gemini clickTrusted must return local error');
+
+      // Round 4 -> still stops at Run
+      const r4 = appendUnknownResp('pb-gem-r4', 'webcodex.fake_gem_4', 704);
+      await sleep(1000);
+      assert(page.sentMessages.length === 3, 'Gemini Round 4 must still stop at Run after manual Run');
+
+      // Semi-auto mode (autoExecute=false, autoInsert=true, autoSubmit=true) -> clickTrusted returns once
+      useUIStore.setState(state => ({ ...state, preferences: { ...state.preferences, autoExecute: false, autoInsert: true, autoSubmit: true } }));
+      const btn4 = r4.querySelector<HTMLButtonElement>('.execute-button')!;
+      clickTrusted(btn4);
+      await waitFor(() => page.sentMessages.length >= 4, 7000, 'Gemini semi-auto clickTrusted did not auto-return');
+      assert(rpcCalls === 0 && page.sentMessages[3].includes('webcodex.fake_gem_4'), 'Gemini semi-auto clickTrusted must return once with 0 RPC');
+    } finally {
+      runtime.sendMessage = origSend;
+    }
+  });
+
+
+  // ==========================================================================
+  // Streaming rollback, confirmed-MCP stalled fallback, and tool_call recovery
+  // ==========================================================================
+  const REAL_TASK_MODE_TWO_LINE_TOOL_CALL = [
+    String.raw`{"type": "tool_call", "id": "1", "tool": "webcodex.run_shell", "args": {"project": "~p1", "command": "cd codex-model-check; node -e \"const fs=require('fs'); console.log('=== constants.mjs ==='); console.log(fs.readFileSync('scripts/core/constants.mjs','utf8')); console.log('=== drift.mjs ==='); console.log(fs.readFileSync('scripts/core/drift.mjs','utf8'));\""}}`,
+    String.raw`{"type": "tool_call", "id": "2", "tool": "webcodex.run_shell", "args": {"project": "~p1", "command": "cd codex-model-check; node -e \"const fs=require('fs'); for (const p of ['scripts/cli.mjs','scripts/runtime/sampler.mjs']) { console.log('=== ' + p + ' ==='); const lines=fs.readFileSync(p,'utf8').split(/\\r?\\n/); lines.forEach((l,i)=>{ if (/updateBaseline|evaluateDrift|effectiveTimeoutMs|timeout|drift|baseline|pooledStd/i.test(l)) console.log((i+1)+': '+l); }); }\""}}`,
+  ].join('\n');
+
+  const createTaskStatusFooter = (): HTMLDivElement => {
+    const footer = document.createElement('div');
+    footer.setAttribute('data-test-id', 'status-footer');
+    footer.className = 'animate-in status-done ng-star-inserted';
+    const container = document.createElement('div');
+    container.setAttribute('role', 'status');
+    container.setAttribute('data-test-id', 'status-container');
+    container.className = 'state-header processing-state-agent-working-header status-container';
+    container.setAttribute('aria-label', 'Complete');
+    const text = document.createElement('div');
+    text.setAttribute('data-test-id', 'status-text');
+    text.className = 'gds-body-m processing-state-text status-text';
+    text.textContent = 'Complete';
+    container.appendChild(text);
+    footer.appendChild(container);
+    return footer;
+  };
+
+  const setupTrustedToolTurn = async (pathName: string) => {
+    window.__setMockPath(pathName);
+    const page = mountGeminiDom();
+    setupGeminiAdapter();
+    installRecoveryTools();
+    useUIStore.setState(state => ({
+      ...state,
+      preferences: {
+        ...state.preferences,
+        promptMode: 'compact',
+        customInstructions: 'RECOVERY_CUSTOM_TOKEN',
+        customInstructionsEnabled: true,
+      },
+    }));
+    initializeGeminiTurnGate();
+    await automationService.initialize();
+    startDirectMonitoring();
+
+    const calls: Array<{ name: string; args: any }> = [];
+    (window as any).mcpClient = {
+      isReady: () => true,
+      callTool: async (name: string, args: any) => {
+        calls.push({ name, args });
+        return `REAL_${calls.length}:${String(args?.command ?? '')}`;
+      },
+    };
+
+    const appendSentResult = (payload: string) => {
+      const uq = document.createElement('user-query');
+      const qc = document.createElement('div');
+      qc.className = 'query-content';
+      qc.textContent = payload;
+      uq.appendChild(qc);
+      document.body.appendChild(uq);
+      renderFunctionResult(qc, { current: false });
+    };
+
+    page.editor.textContent = 'Run the initial tool';
+    page.editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    page.editor.textContent = '';
+    page.editor.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const first = document.createElement('model-response');
+    const firstPre = document.createElement('pre');
+    firstPre.setAttribute('data-block-id', `seed-card-${Date.now()}`);
+    firstPre.textContent = [
+      JSON.stringify({ type: 'function_call_start', name: 'webcodex.run_shell', call_id: 1 }),
+      JSON.stringify({ type: 'parameter', key: 'project', value: '~p1' }),
+      JSON.stringify({ type: 'parameter', key: 'command', value: 'seed-real' }),
+      JSON.stringify({ type: 'function_call_end', call_id: 1 }),
+    ].join('\n');
+    first.appendChild(firstPre);
+    document.body.appendChild(first);
+    assert(renderFunctionCall(firstPre, { current: false }) === true, 'seed card must render');
+
+    await waitFor(() => page.sentMessages.length >= 1, 7000, 'seed tool result was not auto-submitted');
+    assert(calls.length === 1, `seed tool must run once, got ${calls.length}`);
+    appendSentResult(page.sentMessages[0]);
+    return { page, calls, appendSentResult };
+  };
+
+  // 1. Standard MCP streaming JSONL
+  await runTest('Standard MCP streaming JSONL renders only after confirmed_mcp, completes, executes, and submits', async () => {
+    window.__setMockPath('/app/stream-std-mcp');
+    const page = mountGeminiDom();
+    setupGeminiAdapter();
+    installRecoveryTools();
+    initializeGeminiTurnGate();
+    await automationService.initialize();
+    startDirectMonitoring();
+
+    const calls: string[] = [];
+    (window as any).mcpClient = {
+      isReady: () => true,
+      callTool: async (_name: string, args: any) => {
+        calls.push(String(args?.command ?? ''));
+        return `STREAM_OK:${String(args?.command ?? '')}`;
+      },
+    };
+
+    page.editor.textContent = 'Run streaming call';
+    page.editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    page.editor.textContent = '';
+    page.editor.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const response = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.textContent = '{"type": "function_ca';
+    response.appendChild(pre);
+    document.body.appendChild(response);
+    checkForUnprocessedFunctionCalls();
+    assert(response.querySelectorAll('.function-block').length === 0, 'pending prefix must not create a premature card');
+    assert(pre.style.display !== 'none', 'pending prefix must keep <pre> visible');
+
+    pre.textContent = '{"type": "function_call_start", "name": "webcodex.run_shell", "call_id": 1}\n';
+    checkForUnprocessedFunctionCalls();
+    await waitFor(() => response.querySelector('.function-block.function-loading') !== null, 2000, 'confirmed_mcp start must create loading card');
+
+    pre.textContent += '{"type": "parameter", "key": "project", "value": "~p1"}\n{"type": "parameter", "key": "command", "value": "echo stream-ok"}\n';
+    await sleep(150);
+    pre.textContent += '{"type": "function_call_end", "call_id": 1}';
+
+    await waitFor(() => response.querySelector('.function-block.function-complete') !== null, 3000, 'streaming MCP card must complete');
+    await waitFor(() => page.sentMessages.length >= 1, 7000, 'completed streaming MCP call must execute and auto-submit');
+    assert(calls.length === 1 && calls[0] === 'echo stream-ok', `expected 1 call with echo stream-ok, got ${JSON.stringify(calls)}`);
+    assert(page.sentMessages[0].includes('STREAM_OK:echo stream-ok'), 'submitted message must contain tool result');
+  });
+
+  // 2. Real 2-line tool_call drift
+  await runTest('Two-line tool_call drift creates zero cards, keeps <pre> visible, and auto-recovers once without executing', async () => {
+    const { page, calls } = await setupTrustedToolTurn('/app/tool-call-two-line');
+
+    const bad = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+    bad.appendChild(pre);
+    document.body.appendChild(bad);
+    checkForUnprocessedFunctionCalls();
+
+    assert(bad.querySelectorAll('.function-block').length === 0, 'tool_call drift must create 0 function-block cards');
+    assert(pre.style.display !== 'none', 'original <pre> must stay visible');
+    await waitFor(() => page.sentMessages.length >= 2, 6000, 'tool_call drift must auto-submit full instructions once');
+    await sleep(300);
+    assert(page.sentMessages.length === 2, `expected exactly 1 recovery send, got ${page.sentMessages.length - 1}`);
+    assert(calls.length === 1, `tool_call drift must never execute webcodex.run_shell, got ${calls.length} total calls`);
+    assert(bad.querySelectorAll('.function-block').length === 0, 'still 0 function-block cards after recovery');
+  });
+
+  // 3. Partial streaming tool_call then closes
+  await runTest('Streaming partial tool_call that later closes leaves no spinner card and auto-recovers once', async () => {
+    const { page, calls } = await setupTrustedToolTurn('/app/tool-call-partial-then-close');
+
+    const bad = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.textContent = '{"type": "tool_call", "id": "1", "tool": "webcodex.run_shell"';
+    bad.appendChild(pre);
+    document.body.appendChild(bad);
+    checkForUnprocessedFunctionCalls();
+    await sleep(200);
+    assert(bad.querySelectorAll('.function-block').length === 0, 'partial tool_call must not create a loading card');
+    assert(pre.style.display !== 'none', 'partial tool_call must keep <pre> visible');
+
+    pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+    checkForUnprocessedFunctionCalls();
+    await waitFor(() => page.sentMessages.length >= 2, 6000, 'completed tool_call must auto-recover once');
+    await sleep(300);
+    assert(bad.querySelectorAll('.function-block').length === 0, 'no stuck function card allowed');
+    assert(pre.style.display !== 'none', 'original <pre> must stay visible');
+    assert(page.sentMessages.length === 2, `expected at most 1 auto-recovery, got ${page.sentMessages.length - 1}`);
+    assert(calls.length === 1, 'tool_call must never execute');
+  });
+
+  // 4. False-positive rollback and async queued rescan
+  await runTest('Misclassified loading card rolls back completely and async rescan triggers shorthand recovery', async () => {
+    const { page, calls } = await setupTrustedToolTurn('/app/rollback-async-rescan');
+
+    const response = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.textContent = '{"type": "function_call_start", "name": "webcodex.run_shell"';
+    response.appendChild(pre);
+    document.body.appendChild(response);
+    checkForUnprocessedFunctionCalls();
+
+    const oldBlockId = pre.getAttribute('data-block-id')!;
+    assert(!!oldBlockId, 'initial loading card must assign data-block-id');
+    assert(response.querySelector('.function-block.function-loading') !== null, 'initial loading card must exist');
+    assert(pre.style.display === 'none', 'original <pre> must be hidden while loading card exists');
+    assert(streamingObservers.has(oldBlockId), 'initial loading card must be monitored');
+
+    pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+    await waitFor(
+      () =>
+        response.querySelectorAll('.function-block').length === 0 &&
+        pre.style.display === '' &&
+        pre.getAttribute('data-block-id') === null &&
+        pre.getAttribute('data-monitored-node') === null &&
+        !processedElements.has(pre) &&
+        !streamingObservers.has(oldBlockId),
+      3000,
+      'misclassified loading card did not roll back cleanly',
+    );
+    await waitFor(() => page.sentMessages.length >= 2, 6000, 'async post-rollback rescan must trigger shorthand auto-recovery');
+    await sleep(300);
+    assert(page.sentMessages.length === 2, `expected 1 auto-recovery after rollback, got ${page.sentMessages.length - 1}`);
+    assert(calls.length === 1, 'rolled-back tool_call must never execute');
+  });
+
+  // 5. Transient empty textContent during host highlighter repaint
+  await runTest('Transient empty textContent during host repaint does not roll back or duplicate an active MCP card', async () => {
+    document.body.innerHTML = '';
+    startDirectMonitoring();
+
+    const response = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    const partialMcp = [
+      JSON.stringify({ type: 'function_call_start', name: 'webcodex.run_shell', call_id: 5 }),
+      JSON.stringify({ type: 'parameter', key: 'command', value: 'flicker-safe' }),
+    ].join('\n');
+    pre.textContent = partialMcp;
+    response.appendChild(pre);
+    document.body.appendChild(response);
+    checkForUnprocessedFunctionCalls();
+
+    const cardRef = response.querySelector<HTMLElement>('.function-block.function-loading');
+    assert(!!cardRef, 'confirmed MCP loading card must be created');
+
+    pre.textContent = '';
+    renderFunctionCall(pre, { current: false });
+    await sleep(100);
+    assert(cardRef!.isConnected, 'transient empty frame must not remove the active loading card');
+    assert(response.querySelectorAll('.function-block').length === 1, 'must not duplicate cards on empty repaint');
+
+    pre.textContent = partialMcp + '\n' + JSON.stringify({ type: 'function_call_end', call_id: 5 });
+    await waitFor(() => cardRef!.classList.contains('function-complete'), 3000, 'same card must complete after repaint recovery');
+    assert(response.querySelectorAll('.function-block').length === 1, 'still exactly one card after completion');
+  });
+
+  // 6. Ordinary {"type": ...} JSON including truncated timeout
+  await runTest('Ordinary {"type": ...} JSON including truncated timeout leaves no loading or stalled cards', async () => {
+    document.body.innerHTML = '';
+    startStalledStreamDetection();
+    startDirectMonitoring();
+
+    const response = document.createElement('model-response');
+    const pre1 = document.createElement('pre');
+    pre1.textContent = '{"type": "status", "ok":';
+    const pre2 = document.createElement('pre');
+    pre2.textContent = '{"type": "status", "ok": true}';
+    response.append(pre1, pre2);
+    document.body.appendChild(response);
+    checkForUnprocessedFunctionCalls();
+
+    await sleep(3600);
+    assert(response.querySelectorAll('.function-block').length === 0, 'ordinary JSON must never create function-block cards');
+    assert(response.querySelectorAll('.function-stalled').length === 0, 'ordinary truncated JSON must never create stalled cards');
+    assert(pre1.style.display !== 'none' && pre2.style.display !== 'none', 'ordinary JSON <pre> elements must stay visible');
+  });
+
+  // 7. Confirmed MCP with corrupted/unclosed function_call_end times out to stalled state with .raw-toggle
+  await runTest('Confirmed MCP with broken function_call_end times out to stalled state with raw-toggle and zero executions', async () => {
+    document.body.innerHTML = '';
+    startStalledStreamDetection();
+
+    const calls: string[] = [];
+    (window as any).mcpClient = {
+      isReady: () => true,
+      callTool: async (_name: string, args: any) => {
+        calls.push(String(args?.command ?? ''));
+        return 'SHOULD_NOT_RUN';
+      },
+    };
+
+    const pre = document.createElement('pre');
+    const brokenText = [
+      JSON.stringify({ type: 'function_call_start', name: 'webcodex.run_shell', call_id: 99 }),
+      JSON.stringify({ type: 'parameter', key: 'command', value: 'broken-end-cmd' }),
+      '{"type": "function_call_end", "call_id": 99',
+    ].join('\n');
+    pre.textContent = brokenText;
+    document.body.appendChild(pre);
+    assert(checkForUnprocessedFunctionCalls() === 1, 'confirmed MCP with broken end must render loading card');
+
+    const card = (): HTMLElement | null => document.querySelector<HTMLElement>('.function-block');
+    await waitFor(
+      () => !!card()?.classList.contains('function-stalled') && !!card()?.querySelector('.abruptly-ended-indicator'),
+      8000,
+      'confirmed MCP with corrupted function_call_end must transition to visible stalled state',
+    );
+    assert(card()!.querySelector('.spinner') === null, 'stalled card must remove .spinner');
+    assert(card()!.querySelector('.execute-button') === null, 'stalled card must not expose .execute-button');
+    const rawToggle = card()!.querySelector<HTMLButtonElement>('.raw-toggle');
+    assert(!!rawToggle, 'stalled card must provide .raw-toggle to view raw text');
+    rawToggle!.click();
+    await sleep(100);
+    const rawPre = card()!.querySelector<HTMLElement>('.xml-results-panel pre');
+    assert(!!rawPre && (rawPre.textContent || '').includes('broken-end-cmd'), 'raw panel must display original broken text');
+    assert((rawPre!.textContent || '').includes('function_call_end'), 'raw panel must preserve broken trailing line');
+    assert(calls.length === 0, 'broken MCP card must never execute');
+  });
+
+  // 8. Multi-call tool_call block with a known-but-disabled tool
+  await runTest('Multi-call tool_call block containing a disabled tool shows manual hint but blocks auto-recovery', async () => {
+    const { page, calls } = await setupTrustedToolTurn('/app/tool-call-disabled-tool');
+
+    useToolStore.setState(state => ({
+      ...state,
+      enabledTools: new Set(['webcodex.run_shell']),
+    }));
+
+    const bad = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.textContent = [
+      JSON.stringify({ type: 'tool_call', id: '1', tool: 'webcodex.run_shell', args: { project: '~p1', command: 'echo 1' } }),
+      JSON.stringify({ type: 'tool_call', id: '2', tool: 'webcodex.read_files', args: { project: '~p1', paths: ['a.ts'] } }),
+    ].join('\n');
+    bad.appendChild(pre);
+    document.body.appendChild(bad);
+    checkForUnprocessedFunctionCalls();
+
+    await waitFor(() => bad.querySelector('[data-mcp-shorthand-hint]') !== null, 2000, 'manual hint should still be shown');
+    await sleep(1500);
+    assert(page.sentMessages.length === 1, `auto-recovery must be blocked when any call is disabled, got ${page.sentMessages.length - 1}`);
+    assert(calls.length === 1, 'no tool_call execution allowed');
+  });
+
+  // 9. Task mode status-footer (Complete): inside/outside layouts, scan-before-insert, and prose control
+  await runTest('Task mode status-footer supports inside/outside layouts and scan-before-insert while blocking prose Complete', async () => {
+    {
+      resetGeminiShorthandRecoveryForTests();
+      resetGeminiRecoveryBudgetForTests();
+      resetGeminiTurnGateForTests();
+      const { page } = await setupTrustedToolTurn('/app/task-footer-inside');
+      const bad = document.createElement('model-response');
+      const pre = document.createElement('pre');
+      pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+      bad.append(pre, createTaskStatusFooter());
+      document.body.appendChild(bad);
+      checkForUnprocessedFunctionCalls();
+      await waitFor(() => page.sentMessages.length >= 2, 6000, 'Fixture 1 (inside status-footer) must auto-recover once');
+    }
+    {
+      resetGeminiShorthandRecoveryForTests();
+      resetGeminiRecoveryBudgetForTests();
+      resetGeminiTurnGateForTests();
+      const { page } = await setupTrustedToolTurn('/app/task-footer-outside');
+      const bad = document.createElement('model-response');
+      const pre = document.createElement('pre');
+      pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+      bad.appendChild(pre);
+      document.body.append(bad, createTaskStatusFooter());
+      checkForUnprocessedFunctionCalls();
+      await waitFor(() => page.sentMessages.length >= 2, 6000, 'Fixture 2 (outside status-footer) must auto-recover once');
+    }
+    {
+      resetGeminiShorthandRecoveryForTests();
+      resetGeminiRecoveryBudgetForTests();
+      resetGeminiTurnGateForTests();
+      const { page } = await setupTrustedToolTurn('/app/task-footer-late-insert');
+      const bad = document.createElement('model-response');
+      const pre = document.createElement('pre');
+      pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+      bad.appendChild(pre);
+      document.body.appendChild(bad);
+      page.setStop(true);
+      checkForUnprocessedFunctionCalls();
+      await sleep(500);
+      assert(bad.querySelector('[data-mcp-shorthand-hint]') === null, 'Fixture 3: hint must wait while Stop is visible');
+      assert(page.sentMessages.length === 1, 'Fixture 3: no auto-send while Stop is visible');
+      bad.appendChild(createTaskStatusFooter());
+      page.setStop(false);
+      await waitFor(() => page.sentMessages.length >= 2, 6000, 'Fixture 3 (late status-footer after Stop hides) must auto-recover once');
+    }
+    {
+      resetGeminiShorthandRecoveryForTests();
+      resetGeminiRecoveryBudgetForTests();
+      resetGeminiTurnGateForTests();
+      const { page } = await setupTrustedToolTurn('/app/task-footer-prose-control');
+      const bad = document.createElement('model-response');
+      const pre = document.createElement('pre');
+      pre.textContent = REAL_TASK_MODE_TWO_LINE_TOOL_CALL;
+      const prose = document.createElement('p');
+      prose.textContent = 'Complete';
+      bad.append(pre, prose);
+      document.body.appendChild(bad);
+      checkForUnprocessedFunctionCalls();
+      await waitFor(() => bad.querySelector('[data-mcp-shorthand-hint]') !== null, 2000, 'Control: manual hint may still appear');
+      await sleep(1500);
+      assert(page.sentMessages.length === 1, 'Control: ordinary <p>Complete</p> prose must block auto-recovery');
+    }
+  });
+
+  await runTest('Gemini shorthand sibling pre with unknown tool blocks automatic recovery (#3)', async () => {
+    resetGeminiShorthandRecoveryForTests();
+    resetGeminiRecoveryBudgetForTests();
+    resetGeminiTurnGateForTests();
+    const { page } = await setupTrustedToolTurn('/app/shorthand-sibling-unknown');
+
+    const bad = document.createElement('model-response');
+    const knownPre = document.createElement('pre');
+    knownPre.textContent = JSON.stringify({
+      tool: 'webcodex.run_shell',
+      args: { project: '~p1', command: 'echo ok' },
+    });
+    const unknownPre = document.createElement('pre');
+    unknownPre.textContent = JSON.stringify({
+      tool: 'webcodex.nonexistent_tool',
+      args: { project: '~p1' },
+    });
+    bad.append(knownPre, unknownPre);
+    document.body.appendChild(bad);
+
+    checkForUnprocessedFunctionCalls();
+    await waitFor(
+      () => bad.querySelector('[data-mcp-shorthand-hint]') !== null,
+      2000,
+      'manual hint should still appear for the known shorthand block',
+    );
+    await sleep(1500);
+    assert(
+      page.sentMessages.length === 1,
+      `sibling <pre> with unknown tool must block auto-recovery, got ${page.sentMessages.length} sends`,
+    );
+  });
+
+  await runTest('Stalled MCP card mounts raw-toggle inside stalled-indicator and cleans it up on stream recovery (#4)', async () => {
+    window.__setMockPath('/app/stalled-recover-raw-toggle');
+    mountGeminiDom();
+    setupGeminiAdapter();
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [{
+        name: 'webcodex.run_shell',
+        description: 'Run shell',
+        schema: JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } }),
+      }],
+      enabledTools: new Set(['webcodex.run_shell']),
+    }));
+
+    const response = document.createElement('model-response');
+    const pre = document.createElement('pre');
+    pre.setAttribute('data-block-id', 'stalled-recover-block');
+    const partialText = [
+      '{"type": "function_call_start", "name": "webcodex.run_shell", "call_id": 99}',
+      '{"type": "parameter", "key": "command", "value": "echo partial_only',
+    ].join('\n');
+    pre.textContent = partialText;
+    response.appendChild(pre);
+    document.body.appendChild(response);
+
+    assert(renderFunctionCall(pre, { current: false }) === true, 'initial streaming card must render');
+    const card = document.querySelector('.function-block[data-block-id="stalled-recover-block"]') as HTMLElement | null;
+    assert(card !== null, 'streaming card must exist');
+
+    // Collapse the card to verify stalled .raw-toggle stays accessible inside .stalled-indicator
+    card.classList.remove('expanded');
+    const exp = card.querySelector('.expandable-content') as HTMLElement | null;
+    if (exp) exp.style.display = 'none';
+
+    createStalledIndicator('stalled-recover-block', card, false, partialText);
+    const indicator = card.querySelector('.stalled-indicator') as HTMLElement | null;
+    assert(indicator !== null, 'stalled indicator must be rendered');
+    const stalledToggle = indicator.querySelector('.raw-toggle') as HTMLElement | null;
+    assert(stalledToggle !== null, 'raw-toggle must be attached inside .stalled-indicator');
+    assert(
+      (card.querySelector('.expandable-content .raw-toggle')) === null,
+      'stalled raw-toggle must not be buried inside .expandable-content',
+    );
+
+    // Now simulate the stream resuming and completing with full content
+    const fullText = [
+      '{"type": "function_call_start", "name": "webcodex.run_shell", "call_id": 99}',
+      '{"type": "parameter", "key": "command", "value": "echo full_completed_payload"}',
+      '{"type": "function_call_end", "call_id": 99}',
+    ].join('\n');
+    pre.textContent = fullText;
+    assert(renderFunctionCall(pre, { current: false }) === true, 'recovered card must re-render');
+
+    assert(card.classList.contains('function-complete'), 'recovered card must be marked complete');
+    assert(card.querySelector('.stalled-indicator') === null, 'stalled indicator and stale raw-toggle must be removed on recovery');
+    const finalRaw = card.querySelector('.xml-results-panel pre') as HTMLElement | null;
+    assert(finalRaw !== null && (finalRaw.textContent || '').includes('full_completed_payload'), 'recovered card raw view must contain the full completed payload');
+  });
+
+  await runTest('Gemini shorthand recovers bare {tool, arguments} with <model-thoughts> and status-footer without executing', async () => {
+    resetGeminiShorthandRecoveryForTests();
+    resetGeminiRecoveryBudgetForTests();
+    resetGeminiTurnGateForTests();
+    const { page, calls } = await setupTrustedToolTurn('/app/shorthand-tool-arguments-thoughts');
+    useToolStore.setState(state => ({
+      ...state,
+      availableTools: [
+        ...state.availableTools,
+        { name: 'webcodex.observe_jobs', description: 'Observe jobs', schema: '{}' },
+      ],
+      enabledTools: new Set([...state.enabledTools, 'webcodex.observe_jobs']),
+    }));
+
+    const bad = document.createElement('model-response');
+    const thoughts = document.createElement('model-thoughts');
+    const summary = document.createElement('div');
+    summary.textContent = 'Identified file changes and untracked items in main branch.';
+    thoughts.appendChild(summary);
+    const pre = document.createElement('pre');
+    pre.textContent = JSON.stringify({
+      tool: 'webcodex.observe_jobs',
+      arguments: {
+        items: [{ after_observation_token: 'wj3_2RbaA4nkqGRiJMO8.6.0.0', job_id: 'wc_job_RPsTs1aFjzFrCrZd' }],
+        wait_secs: 55,
+        wake_on: 'terminal',
+      },
+    });
+    bad.append(thoughts, pre, createTaskStatusFooter());
+    document.body.appendChild(bad);
+
+    checkForUnprocessedFunctionCalls();
+    assert(bad.querySelectorAll('.function-block').length === 0, 'bare {tool, arguments} must create 0 function cards');
+    await waitFor(() => page.sentMessages.length >= 2, 6000, 'bare {tool, arguments} with <model-thoughts> must auto-recover once');
+    await sleep(300);
+    assert(page.sentMessages.length === 2, `expected exactly 1 auto-recovery send, got ${page.sentMessages.length - 1}`);
+    assert(page.sentMessages[1].includes(GEMINI_RECOVERY_NOTE_TEXT), 'auto-recovery must send full MCP instructions');
+    assert(calls.length === 1, 'bare {tool, arguments} must never execute directly');
   });
 
   window.__testResults = results;

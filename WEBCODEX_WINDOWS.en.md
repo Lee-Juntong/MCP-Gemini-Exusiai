@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">Back to README</a> &bull; <a href="WEBCODEX_MACOS.en.md">macOS guide</a> &bull; <a href="WEBCODEX_LINUX.en.md">Linux guide</a>
+  <a href="README.md">Back to README</a> &bull; <a href="WEBCODEX_MACOS.en.md">macOS guide</a> &bull; <a href="WEBCODEX_LINUX.en.md">Linux guide</a>
 </p>
 
 **Prerequisites & connecting**: Install and sign in to **[WebCodex Desktop](https://github.com/yyjeqhc/webcodex)** (tested on Windows with **[v0.5.0](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.0)** and compatible with **[v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)**), add at least one local project folder, and have Node.js installed. Once any option below starts the local Proxy, open the extension sidebar's connection settings, choose **SSE**, enter `http://localhost:3006/sse` as **Server URI** (or your custom Proxy port if changed), click **Connect**, and verify the WebCodex tools are enabled in the **Tools** tab.
@@ -139,7 +139,7 @@ npx -y @srbhptl39/mcp-superassistant-proxy@0.1.9 --config ./mcp-config.json --ou
      max_output_bytes = 262144
      ```
 
-   - **Pair with [Optional WebCodex RTK guidance](README.en.md#new-features-and-improvements)**: On the `v0.5.1` `cli` 9-tool surface, turning on **Use RTK with WebCodex** in the extension sidebar directly injects `run_shell` RTK rules (no `work_on_project` needed). When using a surface that exposes `work_on_project` (`v0.5.0` or `adaptive`), you can also create `rtk-instructions.md` next to `runner.toml` and attach it via `[instructions].files` so `work_on_project` returns the compression rules too:
+   - **Pair with [Optional WebCodex RTK guidance](README.md#new-features-and-improvements)**: On the `v0.5.1` `cli` 9-tool surface, turning on **Use RTK with WebCodex** in the extension sidebar directly injects `run_shell` RTK rules (no `work_on_project` needed). When using a surface that exposes `work_on_project` (`v0.5.0` or `adaptive`), you can also create `rtk-instructions.md` next to `runner.toml` and attach it via `[instructions].files` so `work_on_project` returns the compression rules too:
 
      ```toml
      [instructions]

@@ -10,7 +10,7 @@ import { eventBus } from '../events/event-bus';
 import type { ServerConfig, ConnectionStatus } from '../types/stores';
 import { logMessage } from '../utils/helpers';
 import { pluginRegistry } from '../plugins';
-import { buildUnknownToolError, resolveMetaToolName, runMetaTool } from './metaTools';
+import { buildUnknownToolError, isNativeHostSearchToolName, resolveMetaToolName, runMetaTool } from './metaTools';
 import {
   buildLocalUnknownToolErrorMeta,
   classifyThrownToolError,
@@ -44,6 +44,9 @@ class McpClient {
   private isInitialized = false;
   private heartbeatInterval: number | null = null;
   private readonly HEARTBEAT_INTERVAL = 30000; // 30 seconds
+  private inFlightToolsFetch: Promise<any[]> | null = null;
+  private inFlightToolsRevision: number | null = null;
+  private toolUpdateSeq = 0;
 
   private constructor() {
     this.initialize();
@@ -267,31 +270,35 @@ class McpClient {
     logMessage(`[McpClient] Connection status changed to: ${status}${error ? ` (${error})` : ''}`);
 
     switch (status) {
-      case 'connected':
+      case 'connected': {
+        const wasConnected = store.status === 'connected';
         store.setConnected(Date.now());
-        // Emit event for other components
         eventBus.emit('connection:status-changed', { status, error: undefined });
         logMessage(`[McpClient] Emitted connected status to event bus`);
-        
-        // Automatically fetch tools when connected
-        this.getAvailableTools(true).then(tools => {
-          logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
-        }).catch(error => {
-          logMessage(`[McpClient] Failed to auto-fetch tools after connection: ${error instanceof Error ? error.message : String(error)}`);
-        });
+        if (!wasConnected || !useToolStore.getState().catalogListVerified) {
+          this.getAvailableTools(true).then(tools => {
+            logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
+          }).catch(error => {
+            logMessage(`[McpClient] Failed to auto-fetch tools after connection: ${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
         break;
+      }
       case 'reconnecting':
+        useToolStore.getState().invalidateUnknownCatalog();
         store.startReconnecting();
         eventBus.emit('connection:status-changed', { status, error: undefined });
         logMessage(`[McpClient] Emitted reconnecting status to event bus`);
         break;
       case 'error':
+        useToolStore.getState().invalidateUnknownCatalog();
         store.setDisconnected(error ?? 'Unknown connection error');
         eventBus.emit('connection:status-changed', { status, error: error ?? 'Unknown connection error' });
         logMessage(`[McpClient] Emitted error status to event bus`);
         break;
       case 'disconnected':
       default:
+        useToolStore.getState().invalidateUnknownCatalog();
         store.setDisconnected(error);
         eventBus.emit('connection:status-changed', { status: 'disconnected', error });
         logMessage(`[McpClient] Emitted disconnected status to event bus`);
@@ -301,19 +308,28 @@ class McpClient {
   /**
    * Handle tool updates from background script
    */
+  private normalizeValidTools(tools: any[]): any[] {
+    const raw = Array.isArray(tools) ? tools : [];
+    return raw
+      .filter(tool => tool && typeof tool.name === 'string' && tool.name.length > 0)
+      .map(tool => ({
+        name: tool.name,
+        description: tool.description || '',
+        input_schema: tool.input_schema || tool.schema || {},
+        // Legacy support
+        schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {}),
+      }));
+  }
+
   private handleToolUpdate(tools: any[]): void {
-    logMessage(`[McpClient] Received tool update with ${tools.length} tools`);
+    logMessage(`[McpClient] Received tool update with ${Array.isArray(tools) ? tools.length : 0} tools`);
+    this.toolUpdateSeq++;
+    const normalizedTools = this.normalizeValidTools(tools);
 
-    // Normalize tool data to ensure consistent schema
-    const normalizedTools = tools.map(tool => ({
-      name: tool.name,
-      description: tool.description || '',
-      input_schema: tool.input_schema || tool.schema || {},
-      // Legacy support
-      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {})
-    }));
-
-    useToolStore.getState().setAvailableTools(normalizedTools);
+    const verified =
+      useConnectionStore.getState().status === 'connected' &&
+      normalizedTools.some(t => !t.name.startsWith('browser_'));
+    useToolStore.getState().setAvailableTools(normalizedTools, { verified });
     eventBus.emit('tool:list-updated', { tools: normalizedTools });
   }
 
@@ -322,6 +338,7 @@ class McpClient {
    */
   private handleServerConfigUpdate(config: Partial<ServerConfig>): void {
     logMessage('[McpClient] Server config updated from background');
+    useToolStore.getState().invalidateUnknownCatalog();
     useConnectionStore.getState().setServerConfig(config);
   }
 
@@ -384,6 +401,18 @@ class McpClient {
   /**
    * Call a tool on the MCP server with enhanced error handling and validation
    */
+  createLocalUnknownToolError(toolName: string): Error | null {
+    const { availableTools, enabledTools, isLoadingEnablement } = useToolStore.getState();
+    const unknownToolError = buildUnknownToolError(toolName, availableTools, enabledTools, isLoadingEnablement);
+    if (!unknownToolError) return null;
+    const error = new Error(unknownToolError);
+    if (!isNativeHostSearchToolName(toolName)) {
+      (error as Error & { toolErrorMeta?: McpToolErrorMeta }).toolErrorMeta =
+        buildLocalUnknownToolErrorMeta(toolName);
+    }
+    return error;
+  }
+
   async callTool(toolName: string, args: Record<string, unknown>): Promise<any> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
@@ -419,8 +448,10 @@ class McpClient {
     if (unknownToolError) {
       logMessage(`[McpClient] Intercepted unknown tool locally: ${toolName}`);
       const error = new Error(unknownToolError);
-      (error as Error & { toolErrorMeta?: McpToolErrorMeta }).toolErrorMeta =
-        buildLocalUnknownToolErrorMeta(toolName);
+      if (!isNativeHostSearchToolName(toolName)) {
+        (error as Error & { toolErrorMeta?: McpToolErrorMeta }).toolErrorMeta =
+          buildLocalUnknownToolErrorMeta(toolName);
+      }
       throw error;
     }
 
@@ -574,37 +605,62 @@ class McpClient {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
     }
-
-    logMessage(`[McpClient] Getting available tools (forceRefresh: ${forceRefresh})`);
-
-    try {
-      const tools = await contextBridge.sendMessage(
-        'background',
-        'mcp:get-tools',
-        { forceRefresh },
-        { timeout: 10_000 }
-      );
-
-      // Validate and normalize tools
-      const validatedTools = Array.isArray(tools) ? tools : [];
-      const normalizedTools = validatedTools.map(tool => ({
-        name: tool.name,
-        description: tool.description || '',
-        input_schema: tool.input_schema || tool.schema || {},
-        // Legacy support
-        schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {})
-      }));
-
-      // Update store for consumers
-      useToolStore.getState().setAvailableTools(normalizedTools);
-
-      logMessage(`[McpClient] Retrieved ${normalizedTools.length} tools`);
-      return normalizedTools;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logMessage(`[McpClient] Failed to get available tools: ${errorMessage}`);
-      throw error;
+    const startRevision = useToolStore.getState().catalogRevision;
+    if (this.inFlightToolsFetch && this.inFlightToolsRevision === startRevision) {
+      return this.inFlightToolsFetch;
     }
+
+    const startUpdateSeq = this.toolUpdateSeq;
+    logMessage(`[McpClient] Getting available tools (forceRefresh: ${forceRefresh})`);
+    useToolStore.getState().setRefreshingCatalog(true);
+
+    let fetchPromise: Promise<any[]> | null = null;
+    fetchPromise = (async () => {
+      try {
+        const tools = await contextBridge.sendMessage(
+          'background',
+          'mcp:get-tools',
+          { forceRefresh },
+          { timeout: 10_000 }
+        );
+
+        const normalizedTools = this.normalizeValidTools(tools);
+        const isStale =
+          useToolStore.getState().catalogRevision !== startRevision ||
+          this.inFlightToolsFetch !== fetchPromise ||
+          this.toolUpdateSeq !== startUpdateSeq;
+
+        if (isStale) {
+          logMessage(`[McpClient] Ignoring stale tools/list response (${normalizedTools.length} tools)`);
+          return normalizedTools;
+        }
+
+        const verified =
+          useConnectionStore.getState().status === 'connected' &&
+          normalizedTools.some(t => !t.name.startsWith('browser_'));
+
+        useToolStore.getState().setAvailableTools(normalizedTools, { verified });
+        logMessage(`[McpClient] Retrieved ${normalizedTools.length} tools (verified: ${verified})`);
+        return normalizedTools;
+      } catch (error) {
+        if (this.inFlightToolsFetch === fetchPromise) {
+          useToolStore.getState().invalidateUnknownCatalog();
+        }
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        logMessage(`[McpClient] Failed to get available tools: ${errorMessage}`);
+        throw error;
+      } finally {
+        if (this.inFlightToolsFetch === fetchPromise) {
+          this.inFlightToolsFetch = null;
+          this.inFlightToolsRevision = null;
+          useToolStore.getState().setRefreshingCatalog(false);
+        }
+      }
+    })();
+
+    this.inFlightToolsFetch = fetchPromise;
+    this.inFlightToolsRevision = startRevision;
+    return fetchPromise;
   }
 
   /**
@@ -771,6 +827,7 @@ class McpClient {
       const success = !!response?.success;
 
       if (success) {
+        useToolStore.getState().invalidateUnknownCatalog();
         // Update local store
         useConnectionStore.getState().setServerConfig(config);
         logMessage('[McpClient] Server config updated successfully');

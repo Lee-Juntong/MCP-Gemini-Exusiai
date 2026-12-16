@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +13,47 @@ const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, '../..');
 const require = createRequire(path.join(repoRoot, 'package.json'));
 const esbuild = require('esbuild');
+
+async function stopChromeTree(proc) {
+  if (!proc?.pid) return;
+  const exited = () => proc.exitCode !== null || proc.signalCode !== null;
+  if (exited()) return;
+  const waitForExit = async timeoutMs => {
+    if (exited()) return;
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        proc.off('exit', done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      proc.once('exit', done);
+    });
+  };
+  if (process.platform === 'win32') {
+    spawnSync('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    try {
+      process.kill(-proc.pid, 'SIGTERM');
+    } catch {
+      proc.kill('SIGTERM');
+    }
+  }
+  await waitForExit(5000);
+  if (!exited()) {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      try {
+        process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        proc.kill('SIGKILL');
+      }
+    }
+    await waitForExit(5000);
+  }
+  if (!exited()) throw new Error(`Chrome process tree ${proc.pid} did not exit`);
+}
 
 function findChromeBinary() {
   const candidates = [
@@ -35,6 +76,89 @@ function findChromeBinary() {
     'Chrome/Chromium binary not found. Set CHROME_PATH to your Chrome executable to run DOM tests.',
   );
 }
+
+async function startHybridBridge() {
+  const child = spawn(process.execPath, [path.join(testDir, '../hybrid-tools/bridge-server.mjs')], {
+    cwd: repoRoot,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr?.on('data', chunk => {
+    stderr += chunk.toString('utf8');
+    if (stderr.length > 4000) stderr = stderr.slice(-4000);
+  });
+
+  let ready;
+  let bridgeTempDir;
+  try {
+    ready = await new Promise((resolve, reject) => {
+      let buffer = '';
+      const timeout = setTimeout(() => {
+        child.kill('SIGTERM');
+        reject(new Error(`Timed out waiting for hybrid MCP bridge\n${stderr}`));
+      }, 30000);
+      const settle = (fn, value) => {
+        clearTimeout(timeout);
+        child.stdout?.removeAllListeners('data');
+        child.removeAllListeners('exit');
+        fn(value);
+      };
+      child.stdout?.on('data', chunk => {
+        buffer += chunk.toString('utf8');
+        for (const line of buffer.split(/\r?\n/)) {
+          if (!line.startsWith('MCP_BRIDGE_READY ')) continue;
+          try {
+            settle(resolve, JSON.parse(line.slice('MCP_BRIDGE_READY '.length)));
+          } catch (err) {
+            settle(reject, new Error(`Invalid hybrid bridge handshake: ${line}`));
+          }
+          return;
+        }
+        if (buffer.length > 8000) buffer = buffer.slice(-4000);
+      });
+      child.once('exit', (code, signal) => {
+        settle(reject, new Error(`Hybrid MCP bridge exited before ready (code=${code}, signal=${signal})\n${stderr}`));
+      });
+      child.once('error', err => settle(reject, err));
+    });
+    // The child reports its mkdtemp directory; constrain cleanup to that fixture
+    // prefix directly under the OS temp directory before any recursive removal.
+    const tempRoot = fs.realpathSync(os.tmpdir());
+    if (!path.isAbsolute(ready.tempDir)) throw new Error('Hybrid bridge reported a relative temp directory');
+    bridgeTempDir = fs.realpathSync(ready.tempDir);
+    if (path.dirname(bridgeTempDir) !== tempRoot || !/^mcp-sa-linux-verify-[a-z0-9]+$/i.test(path.basename(bridgeTempDir))) {
+      throw new Error(`Unexpected hybrid bridge temp directory: ${bridgeTempDir}`);
+    }
+  } catch (err) {
+    child.kill('SIGTERM');
+    throw err;
+  }
+
+  return {
+    env: { bridgeUrl: ready.bridgeUrl },
+    stop: async () => {
+      if (child.exitCode === null) {
+        child.kill('SIGTERM');
+        await Promise.race([
+          new Promise(resolve => child.once('exit', resolve)),
+          new Promise(resolve => setTimeout(resolve, 5000)),
+        ]);
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }
+      if (bridgeTempDir) {
+        try {
+          fs.rmSync(bridgeTempDir, { recursive: true, force: true });
+        } catch (err) {
+          console.warn(`Could not remove hybrid fixture ${bridgeTempDir}: ${err.message}`);
+        }
+      }
+    },
+  };
+}
+
+const SUITE_LIFECYCLES = {
+  'hybrid-closed-loop.test.ts': startHybridBridge,
+};
 
 const locationShim = `
 const __origAdd = EventTarget.prototype.addEventListener;
@@ -65,6 +189,37 @@ EventTarget.prototype.removeEventListener = function(type, fn, opts) {
   const w = (typeof fn === 'function' && __wrapped.get(fn)) || fn;
   return __origRem.call(this, type, w, opts);
 };
+const __onclickDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onclick');
+if (__onclickDesc && __onclickDesc.set) {
+  Object.defineProperty(HTMLElement.prototype, 'onclick', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return __onclickDesc.get ? __onclickDesc.get.call(this) : null;
+    },
+    set(fn) {
+      if (typeof fn !== 'function') return __onclickDesc.set.call(this, fn);
+      let w = __wrapped.get(fn);
+      if (!w) {
+        w = function(ev) {
+          if (ev && ev.__simTrusted) {
+            const proxy = new Proxy(ev, {
+              get(t, p) {
+                if (p === 'isTrusted') return true;
+                const v = Reflect.get(t, p, t);
+                return typeof v === 'function' ? v.bind(t) : v;
+              },
+            });
+            return fn.call(this, proxy);
+          }
+          return fn.call(this, ev);
+        };
+        __wrapped.set(fn, w);
+      }
+      return __onclickDesc.set.call(this, w);
+    },
+  });
+}
 const __mockState = { host: 'aistudio.google.com', path: '/prompts/new_chat' };
 window.__setMockHost = (h) => { __mockState.host = h; };
 window.__setMockPath = (p) => { __mockState.path = p; };
@@ -103,6 +258,8 @@ window.chrome.storage = window.chrome.storage || { local: { get: async () => ({}
 async function runSuite(chromePath, suiteArg) {
   const entryPath = path.isAbsolute(suiteArg) ? suiteArg : path.join(testDir, suiteArg);
   const suiteName = path.basename(entryPath);
+  const lifecycleFactory = SUITE_LIFECYCLES[suiteName];
+  let lifecycle = null;
   const built = await esbuild.build({
     entryPoints: [entryPath],
     bundle: true,
@@ -129,14 +286,14 @@ async function runSuite(chromePath, suiteArg) {
   });
 
   const bundleCode = built.outputFiles[0].text;
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-sa-dom-'));
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `mcp-sa-dom-${process.pid}-`));
   let chromeProc = null;
   let server = null;
 
   try {
+    if (lifecycleFactory) lifecycle = await lifecycleFactory();
     const report = await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
-        chromeProc?.kill();
         server?.close();
         reject(new Error(`Timed out waiting for headless Chrome test report (${suiteName})`));
       }, 600000);
@@ -145,6 +302,7 @@ async function runSuite(chromePath, suiteArg) {
         if (req.url === '/') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(`<!doctype html><html><body>
+<script>window.__testEnv = ${JSON.stringify(lifecycle?.env ?? {})};</script>
 <script src="/bundle.js"></script>
 <script>
 window.addEventListener('error', e => {
@@ -175,7 +333,6 @@ const poll = setInterval(() => {
             res.end('ok');
             clearTimeout(timeout);
             server.close();
-            chromeProc?.kill();
             resolve(JSON.parse(body));
           });
           return;
@@ -204,7 +361,7 @@ const poll = setInterval(() => {
             `--user-data-dir=${userDataDir}`,
             `http://127.0.0.1:${port}/`,
           ],
-          { stdio: ['ignore', 'pipe', 'pipe'] },
+          { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' },
         );
         chromeProc.stderr?.on('data', chunk => {
           stderrBuf.push(chunk.toString('utf8'));
@@ -230,6 +387,9 @@ ${stderrBuf.join('')}`,
     });
 
     console.log(`\n=== ${suiteName} ===`);
+    if (!Array.isArray(report) || report.length === 0) {
+      throw new Error(`Suite ${suiteName} reported no tests; refusing to treat an empty report as a pass`);
+    }
     let failed = 0;
     for (const item of report) {
       console.log(`${item.pass ? 'PASS' : 'FAIL'}: ${item.name}`);
@@ -241,20 +401,18 @@ ${stderrBuf.join('')}`,
     console.log(`Suite ${suiteName}: Total ${report.length}, Passed ${report.length - failed}, Failed ${failed}`);
     return { total: report.length, failed };
   } finally {
-    if (chromeProc && !chromeProc.killed) {
-      chromeProc.kill();
-    }
-    await new Promise(r => setTimeout(r, 150));
     try {
+      await stopChromeTree(chromeProc);
       fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup if Windows holds a Chrome lock briefly
+      if (fs.existsSync(userDataDir)) throw new Error(`Test Chrome profile remains after cleanup: ${userDataDir}`);
+    } finally {
+      if (lifecycle) await lifecycle.stop();
     }
   }
 }
 
 const suites = process.argv.slice(2);
-const targets = suites.length > 0 ? suites : ['aistudio.test.ts', 'aistudio-apps.test.ts', 'gemini.test.ts', 'gemini-navigation.test.ts', 'chatgpt.test.ts', 'mcp-error-propagation.test.ts'];
+const targets = suites.length > 0 ? suites : ['aistudio.test.ts', 'aistudio-apps.test.ts', 'gemini.test.ts', 'gemini-navigation.test.ts', 'chatgpt.test.ts', 'mcp-error-propagation.test.ts', 'available-tools.test.tsx', 'instruction-manager.test.tsx', 'hybrid-closed-loop.test.ts'];
 const chromePath = findChromeBinary();
 console.log(`Using Chrome binary: ${chromePath}`);
 

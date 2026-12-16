@@ -5,6 +5,7 @@ import type { ITransportPlugin, PluginMetadata, PluginConfig } from '../../types
 import type { StreamableHttpPluginConfig } from '../../types/config.js';
 import { MCP_TOOL_CALL_TIMEOUT_MS } from '@extension/shared';
 import { createLogger } from '@extension/shared/lib/logger';
+import { listAllTools } from '../listAllTools.js';
 
 
 const logger = createLogger('StreamableHttpPlugin');
@@ -184,7 +185,7 @@ export class StreamableHttpPlugin implements ITransportPlugin {
 
       if (capabilities?.tools) {
         promises.push(
-          client.listTools().then(({ tools }) => {
+          listAllTools(client).then(tools => {
             tools.forEach(item => primitives.push({ type: 'tool', value: item }));
           }).catch(error => {
             logger.warn('[StreamableHttpPlugin] Failed to list tools:', error);

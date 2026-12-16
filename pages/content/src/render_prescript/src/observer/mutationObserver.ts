@@ -15,12 +15,15 @@ import {
   startProgressiveUpdates,
   abruptlyEndedStreams,
   completedStreams,
+  cleanupStreamMonitoring,
 } from './streamObserver';
 import { streamingContentLengths } from '../parser/index';
 import { isGeminiHost } from '../provenance/geminiTurnGate';
-import { scanGeminiShorthandRecovery } from '../recovery/geminiShorthandRecovery';
+import { mightBeGeminiShorthandText, scanGeminiShorthandRecovery } from '../recovery/geminiShorthandRecovery';
 import {
   preExistingIncompleteBlocks,
+  stalledStreams,
+  stalledStreamRetryCount,
   startStalledStreamDetection,
   stopStalledStreamDetection,
 } from './stalledStreamHandler';
@@ -63,17 +66,12 @@ export const processUpdateQueue = (): void => {
       }
     } else {
       if (CONFIG.debug) logger.debug(`Node for block ${blockId} removed, skipping update and cleaning up.`);
-      const observer = streamingObservers.get(blockId);
-      if (observer) {
-        observer.disconnect();
-        streamingObservers.delete(blockId);
-      }
+      cleanupStreamMonitoring(blockId);
       renderedFunctionBlocks.delete(blockId);
       // Also drop per-segment cards (multi-call blocks render blockId-s1, blockId-s2, …).
       Array.from(renderedFunctionBlocks.keys())
         .filter(k => k.startsWith(`${blockId}-s`))
         .forEach(k => renderedFunctionBlocks.delete(k));
-      streamingLastUpdated.delete(blockId);
       if (window._stalledStreams) window._stalledStreams.delete(blockId);
       // Clean up keys starting with blockId- from streamingContentLengths
       Array.from(streamingContentLengths.keys())
@@ -143,7 +141,7 @@ export const processFunctionCalls = (): number => {
 const nonToolText = new WeakMap<Element, string>();
 
 const isGeminiShorthandText = (text: string): boolean =>
-  isGeminiHost() && text.includes('"tool"') && text.includes('"args"');
+  isGeminiHost() && mightBeGeminiShorthandText(text);
 
 /**
  * Check for unprocessed function calls in the document
@@ -317,9 +315,8 @@ export const stopDirectMonitoring = (): void => {
     functionCallObserver = null;
   }
 
-  // Disconnect all streaming observers
-  streamingObservers.forEach(observer => observer.disconnect());
-  streamingObservers.clear();
+  // Disconnect all streaming observers, periodic checkers, and debouncers
+  Array.from(streamingObservers.keys()).forEach(id => cleanupStreamMonitoring(id));
 
   // Clear the streaming update timer
   if (updateThrottleTimer) {
@@ -350,15 +347,7 @@ if (typeof document !== 'undefined' && !(document as any).__mcpGeminiReusedPreLi
 
     const oldBlockId = pre.getAttribute('data-block-id') || pre.getAttribute('data-monitored-node');
     if (oldBlockId) {
-      const observer = streamingObservers.get(oldBlockId);
-      if (observer) {
-        observer.disconnect();
-        streamingObservers.delete(oldBlockId);
-      }
-      completedStreams.delete(oldBlockId);
-      streamingLastUpdated.delete(oldBlockId);
-      abruptlyEndedStreams.delete(oldBlockId);
-      updateQueue.delete(oldBlockId);
+      cleanupStreamMonitoring(oldBlockId);
 
       document
         .querySelectorAll(`.function-block[data-block-id="${oldBlockId}"], .function-block[data-block-id^="${oldBlockId}-s"]`)
@@ -386,5 +375,92 @@ if (typeof document !== 'undefined' && !(document as any).__mcpGeminiReusedPreLi
     if (!isProcessing) {
       checkForUnprocessedFunctionCalls();
     }
+  });
+}
+
+let postRollbackRescanPending = false;
+
+const schedulePostRollbackRescan = (): void => {
+  if (postRollbackRescanPending) return;
+  postRollbackRescanPending = true;
+  const run = (): void => {
+    if (isProcessing) {
+      setTimeout(run, 0);
+      return;
+    }
+    postRollbackRescanPending = false;
+    checkForUnprocessedFunctionCalls();
+  };
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(run);
+  } else {
+    setTimeout(run, 0);
+  }
+};
+
+/**
+ * Safely roll back an incomplete/loading function block card when its source <pre> is confirmed
+ * not to be an MCP call (or timed out while still unconfirmed), restoring the original <pre>
+ * and queuing an asynchronous deduplicated rescan.
+ */
+export const rollbackLoadingFunctionBlock = (block: HTMLElement, blockId: string): boolean => {
+  const cards = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      `.function-block[data-block-id="${blockId}"], .function-block[data-block-id^="${blockId}-s"]`,
+    ),
+  );
+
+  // Never roll back a card that has already completed
+  if (cards.some(card => card.classList.contains('function-complete'))) {
+    return false;
+  }
+
+  // 1-2 & 4 (partial): stop observers, periodicChecker, debouncer, and streaming maps
+  cleanupStreamMonitoring(blockId);
+
+  // 3: clear stalled stream state for base blockId and any segment ids
+  const matchesBlock = (id: string): boolean => id === blockId || id.startsWith(`${blockId}-s`);
+  Array.from(stalledStreams).filter(matchesBlock).forEach(id => stalledStreams.delete(id));
+  Array.from(stalledStreamRetryCount.keys()).filter(matchesBlock).forEach(id => stalledStreamRetryCount.delete(id));
+  if (window._stalledStreams) {
+    Array.from(window._stalledStreams).filter(matchesBlock).forEach(id => window._stalledStreams!.delete(id));
+  }
+  if (window._stalledStreamRetryCount) {
+    Array.from(window._stalledStreamRetryCount.keys())
+      .filter(matchesBlock)
+      .forEach(id => window._stalledStreamRetryCount!.delete(id));
+  }
+
+  // 4: clear streamingContentLengths for blockId-*
+  Array.from(streamingContentLengths.keys())
+    .filter(key => key.startsWith(`${blockId}-`))
+    .forEach(key => streamingContentLengths.delete(key));
+
+  // 5: remove cards from DOM and renderedFunctionBlocks
+  cards.forEach(card => card.remove());
+  Array.from(renderedFunctionBlocks.keys()).filter(matchesBlock).forEach(id => renderedFunctionBlocks.delete(id));
+
+  // 6: clear executionTracker and performance cache
+  Array.from(executionTracker.executed).filter(matchesBlock).forEach(id => executionTracker.executed.delete(id));
+  performanceCleanup.clearBlockCache(blockId);
+
+  // 7-8: restore original <pre> attributes, sets, and visibility
+  block.removeAttribute('data-block-id');
+  block.removeAttribute('data-monitored-node');
+  processedElements.delete(block);
+  nonToolText.delete(block);
+  block.style.display = '';
+
+  // Queue deduplicated async rescan so recovered <pre> immediately enters normal & shorthand scans
+  schedulePostRollbackRescan();
+  return true;
+};
+
+if (typeof document !== 'undefined' && !(document as any).__mcpRollbackLoadingBlockListenerBound) {
+  (document as any).__mcpRollbackLoadingBlockListenerBound = true;
+  document.addEventListener('mcp:rollback-loading-block', (event: Event) => {
+    const detail = (event as CustomEvent<{ element?: HTMLElement; blockId?: string }>).detail;
+    if (!detail?.element || !detail?.blockId) return;
+    rollbackLoadingFunctionBlock(detail.element, detail.blockId);
   });
 }
