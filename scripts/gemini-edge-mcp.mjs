@@ -422,7 +422,7 @@ async function handle(message) {
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
     controller.signal.throwIfAborted();
-    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${regular ? 'deleted' : 'temporary'}]\n` : '';
+    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${regular ? observed.cleanup : 'temporary'}]\n` : '';
     finish(note(prefix + text));
   } catch (error) {
     const text = controller.signal.reason?.message ?? (error instanceof Error ? error.message : String(error));

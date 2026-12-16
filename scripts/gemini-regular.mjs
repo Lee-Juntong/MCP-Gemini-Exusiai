@@ -94,7 +94,7 @@ export function composerReady() {
 }
 
 // Serialize submissions across tabs. A second queue protects just this tab.
-export function regularSession(open, { admit = serialQueue(), stop, pause = sleep } = {}) {
+export function regularSession(open, { admit = serialQueue(), stop, pause = sleep, verifyDeletion = process.env.GEMINI_VERIFY_DELETION === '1' } = {}) {
   const visit = serialQueue();
   let page, current;
   function evaluate(fn, ...args) {
@@ -124,6 +124,21 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
         if (i === 39 || !['guard', 'menu'].includes(state)) throw new Error('Delete ' + state);
         await wait(500, token);
       }
+      audit({ deleteRequested: path });
+      observed.cleanup = 'delete-requested';
+      current = '/app';
+      if (!verifyDeletion) {
+        // Wait for the local transition without a page revisit. Never claim verified deletion.
+        for (let i = 0; i < 60; i++) {
+          await wait(500, token);
+          if (await evaluate(composerReady)) {
+            delete observed.pendingPath;
+            return;
+          }
+        }
+        current = undefined;
+        throw new Error('Delete requested, but empty composer unavailable.');
+      }
       stage = 'verify';
       // Require a new document. The previous composer can still be visible at navigation.
       let before = await evaluate(() => performance.timeOrigin);
@@ -134,6 +149,7 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
         if (await evaluate(composerReady)) {
           current = '/app';
           delete observed.pendingPath;
+          observed.cleanup = 'deleted';
           audit({ gone: path });
           return;
         }

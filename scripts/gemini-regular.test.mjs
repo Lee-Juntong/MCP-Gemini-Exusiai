@@ -55,7 +55,7 @@ for (const multi of [false, true]) {
   for (const n of [1, 5, 10, 15]) {
     test((multi ? 'multi' : 'shared') + ' simulated jobs ' + n + ' collect in place and verify once', async () => {
       const { open, urls, chats } = fakeBrowser();
-      const options = { admit: serialQueue(), pause: async () => {} };
+      const options = { admit: serialQueue(), pause: async () => {}, verifyDeletion: true };
       const single = regularSession(open, options);
       const jobs = Array.from({ length: n }, (_, i) => request(i));
       const replies = await Promise.all(jobs.map(job => (multi ? regularSession(open, options) : single)(job)));
@@ -71,7 +71,7 @@ for (const multi of [false, true]) {
 test('an old empty composer does not prove deletion', async () => {
   const { open } = fakeBrowser({ stale: true });
   const job = request(1);
-  await assert.rejects(regularSession(open, { pause: async () => {} })(job), /could not be verified/);
+  await assert.rejects(regularSession(open, { pause: async () => {}, verifyDeletion: true })(job), /could not be verified/);
   assert.equal(job.observed.pendingPath, '/app/1');
 });
 
@@ -134,7 +134,22 @@ test('cancelling a queued submission leaves the next one behind the busy slot', 
 test('Gemini service errors are returned after deletion verification', async () => {
   const { open, chats } = fakeBrowser({ response: 'I encountered an error doing what you asked. Could you try again?' });
   const job = request(1);
-  await assert.rejects(regularSession(open, { pause: async () => {} })(job), /Gemini service error/);
+  await assert.rejects(regularSession(open, { pause: async () => {}, verifyDeletion: true })(job), /Gemini service error/);
   assert.equal(chats.size, 0);
   assert.equal(job.observed.pendingPath, undefined);
 });
+for (const multi of [false, true]) {
+  test((multi ? 'multi' : 'shared') + ' skips deletion revisits by default and returns substantive text', async () => {
+    const { open, urls, chats } = fakeBrowser({ response: 'A substantive answer without the requested numeric format.' });
+    const options = { admit: serialQueue(), pause: async () => {}, verifyDeletion: false };
+    const single = regularSession(open, options);
+    const jobs = [request(1), request(2), request(3), request(4), request(5)];
+    const replies = await Promise.all(jobs.map(job => (multi ? regularSession(open, options) : single)(job)));
+    assert.ok(replies.every(text => text.startsWith('A substantive answer')));
+    assert.ok(jobs.every(job => job.observed.cleanup === 'delete-requested'));
+    assert.ok(jobs.every(job => !job.observed.pendingPath));
+    assert.equal(chats.size, 0);
+    assert.ok(urls.length <= jobs.length * 2);
+    if (multi) assert.equal(urls.length, jobs.length);
+  });
+}

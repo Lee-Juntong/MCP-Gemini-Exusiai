@@ -13,6 +13,7 @@ print(directory, flush=True)
 
 def batch(layout, n):
     env = dict(os.environ, GEMINI_CHAT_POLICY='delete', GEMINI_REGULAR_LAYOUT=layout,
+               GEMINI_VERIFY_DELETION=os.environ.get('GEMINI_VERIFY_DELETION', '0'),
                GEMINI_MAX_TURNS='15', GEMINI_MAX_TABS=str(n), GEMINI_BENCH_AUDIT='1')
     audit = directory / f'{layout}-{n}.log'
     peak = [0, 0]
@@ -64,7 +65,7 @@ def batch(layout, n):
             answer = r.get('result',{}).get('content',[{'text':'error'}])[0]['text']
             challenge |= answer.startswith('Google verification required.')
             value = expected.pop(r['id'])
-            valid = answer.startswith('[ui neon low chat') and ' deleted]\n' in answer
+            valid = answer.startswith('[ui neon low chat') and (' deleted]\n' in answer or ' delete-requested]\n' in answer)
             completed += valid
             body = answer.split('\n',1)[1].strip() if valid else ''
             mentions += bool(re.search(r'(?<!\d)' + value + r'(?!\d)', body))
@@ -87,6 +88,7 @@ def batch(layout, n):
     audit_rows = [json.loads(line) for line in audit.read_text().splitlines() if line.startswith('{')]
     paths = {r['path'] for r in audit_rows if 'path' in r}
     deleted = {r['gone'] for r in audit_rows if 'gone' in r}
+    requested = {r['deleteRequested'] for r in audit_rows if 'deleteRequested' in r}
     challenge |= any(r.get('verification') for r in audit_rows)
     navigation = Counter(r['navigation'] for r in audit_rows if 'navigation' in r)
     failures = Counter(r['failure'] for r in audit_rows if 'failure' in r)
@@ -94,7 +96,7 @@ def batch(layout, n):
     for event in audit_rows:
         tabs += (event.get('tab') == 'open') - (event.get('tab') == 'close')
         peak_tabs = max(tabs, peak_tabs)
-        outstanding += ('path' in event) - ('gone' in event)
+        outstanding += ('path' in event) - ('deleteRequested' in event)
         peak_chats = max(outstanding, peak_chats)
     row = dict(layout=layout, jobs=n, correct=correct, numeric=numeric, mentions=mentions, created=len(paths), deleted=len(paths & deleted),
                document_navigations=sum(bool(r.get('documentNavigation')) for r in audit_rows),
@@ -102,7 +104,8 @@ def batch(layout, n):
                submission_failure=sum(r.get('failure') == 'submit' for r in audit_rows) > 0 and len(paths) < n,
                service_errors=sum(bool(r.get('serviceError')) for r in audit_rows),
                outcomes=outcomes, navigations=sum(navigation.values()), by_stage=navigation, failures=failures, verification=challenge,
-               peak_tabs=peak_tabs, peak_open_chats=peak_chats, completed=completed,
+               peak_tabs=peak_tabs, peak_open_chats=peak_chats, completed=completed, delete_requested=len(paths & requested),
+               deletion_verification=os.environ.get('GEMINI_VERIFY_DELETION') == '1',
                edge_mib=round(peak[0]/2**20,1), node_mib=round(peak[1]/2**20,1),
                median_s=round(statistics.median(latencies),2) if len(latencies)==n else None,
                batch_s=max(latencies) if len(latencies)==n else None,
@@ -112,7 +115,8 @@ def batch(layout, n):
         print(json.dumps(row),file=f)
     if challenge:
         raise SystemExit('Google verification required. Stop and verify manually before a new batch.')
-    if paths != deleted or len(paths) != n or completed != n or len(replies) != n:
+    cleanup = deleted if os.environ.get('GEMINI_VERIFY_DELETION') == '1' else requested
+    if paths != cleanup or len(paths) != n or completed != n or len(replies) != n:
         raise SystemExit('Check audit before continuing.')
 
 

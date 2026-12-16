@@ -1,5 +1,13 @@
 # Gemini Web concurrency on Windows, December 16, 2026
 
+## Current cleanup policy
+
+After the rerun below, the user requested removal of post-delete verification. Current regular-chat mode confirms the guarded Delete dialog and assumes deletion will complete. It does not revisit the URL by default. Trace reports `delete-requested`. Set `GEMINI_VERIFY_DELETION=1` to enable the previous strict check. The benchmark distinguishes requested deletion from verified inaccessibility.
+
+Substantive answers count as completed tool responses regardless of whether they match the numeric reference. Arithmetic and exact-format checks remain diagnostics and do not reject replies or trigger retries. Explicit service errors remain failures.
+
+The measurements below used the stricter policy. They have not been rerun with verification disabled because manual Google verification remains pending. No navigation or memory reduction for this latest policy has been measured.
+
 ## Scheduler optimization rerun
 
 The updated bridge admits one submission at a time per profile, including waiting for the chat URL. Generation can overlap after a URL is captured. Finished multi-layout tabs close immediately. A shared tab polls a conversation in place instead of repeatedly reloading unfinished conversations. It reuses the empty composer after verified deletion.
@@ -59,9 +67,9 @@ Incremental wire tokens per extra accepted job from 1 to 5, 5 to 10 and 10 to 15
 
 The live grid order was shared-1, multi-1, multi-5, shared-5, shared-10, multi-10, multi-15, shared-15. Each cell ran once. Code changed between cells while diagnosing the URL ceiling, delayed deletion and service-error reporting. The measurements describe that development session, with substantial order effects. They are not a controlled comparison of a frozen release.
 
-All 72 local bridge and Windows WebCodex tests passed, including simulated shared and multi jobs at 1, 5, 10 and 15. Simulated tests do not measure service capacity.
+All 74 local bridge and Windows WebCodex tests passed, including simulated shared and multi jobs at 1, 5, 10 and 15. Simulated tests do not measure service capacity.
 
-Manual verification is required before further live testing. The dedicated primary window has been opened for the user. Next establish that one request works, then rerun five jobs on a frozen version before attempting higher counts. Do not automatically retry a submitted prompt or switch accounts.
+Manual verification is required before further live testing. The dedicated primary window has been opened for the user. Next establish that one request works, then rerun five jobs on a frozen version before attempting higher counts. The current runner defaults to deletion requests without revisiting URLs. Set `GEMINI_VERIFY_DELETION=1` to reproduce the stricter policy in the table. Do not automatically retry a submitted prompt or switch accounts.
 
 The runner counts explicit navigations by composer, collection, verification and delayed recheck. It separately records main-document navigation events and same-document route changes when running the current version. It reports peak open tabs and peak tracked, undeleted URLs. Neither is proof that remote generations overlap. Wire tokens use o200k_base over serialized requests and replies and exclude host reasoning, initialization and Gemini internal usage. Memory sampling and other measurement limits below still apply.
 
