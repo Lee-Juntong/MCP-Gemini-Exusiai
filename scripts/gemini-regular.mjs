@@ -94,7 +94,7 @@ export function composerReady() {
 }
 
 // Serialize submissions across tabs. A second queue protects just this tab.
-export function regularSession(open, { admit = serialQueue(), stop, pause = sleep, verifyDeletion = process.env.GEMINI_VERIFY_DELETION === '1' } = {}) {
+export function regularSession(open, { admit = serialQueue(), stop, pause = sleep, verifyDeletion = process.env.GEMINI_VERIFY_DELETION === '1', upload } = {}) {
   const visit = serialQueue();
   let page, current;
   function evaluate(fn, ...args) {
@@ -110,7 +110,7 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
     current = path;
   }
 
-  return async ({ signal, selection, prompt, maxOutputChars, rawCode, observed, timeoutMs, deadline = Date.now() + timeoutMs }) => {
+  return async ({ signal, selection, prompt, maxOutputChars, rawCode, observed, timeoutMs, attachments, deadline = Date.now() + timeoutMs }) => {
     const marker = 'MCP-' + crypto.randomUUID();
     let stage = 'queue';
     const wait = (ms, token) => pause(ms, undefined, { signal: token });
@@ -128,16 +128,11 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
       observed.cleanup = 'delete-requested';
       current = '/app';
       if (!verifyDeletion) {
-        // Wait for the local transition without a page revisit. Never claim verified deletion.
-        for (let i = 0; i < 60; i++) {
-          await wait(500, token);
-          if (await evaluate(composerReady)) {
-            delete observed.pendingPath;
-            return;
-          }
-        }
-        current = undefined;
-        throw new Error('Delete requested, but empty composer unavailable.');
+        // Reuse only an empty composer. Otherwise the next job opens /app afresh.
+        // A submitted Delete confirmation is sufficient under this optional policy.
+        current = await evaluate(composerReady) ? '/app' : undefined;
+        delete observed.pendingPath;
+        return;
       }
       stage = 'verify';
       // Require a new document. The previous composer can still be visible at navigation.
@@ -172,6 +167,12 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
           await wait(500, signal);
           if (!await evaluate(composerReady)) continue;
           signal.throwIfAborted();
+          if (attachments) {
+            stage = 'upload';
+            const prepared = await evaluate(chatTurn, '', 100, deadline, false, {...selection,marker,prepareOnly:true});
+            if (!prepared?.ready) throw new Error(prepared?.error || 'Upload composer unavailable.');
+            await upload(page, attachments, signal);
+          }
           stage = 'submit';
           current = undefined;
           let result;

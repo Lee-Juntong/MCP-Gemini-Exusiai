@@ -96,6 +96,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (level()) picker.click();
     await wait(1200);
   }
+  if (selection.prepareOnly) return { ready: true };
   if (!correctSession() || !confirmed() || !fresh() || editor() !== input || input.innerText.trim() || !sidebarHidden()) {
     return { error: 'Private composer changed. Nothing sent.' };
   }

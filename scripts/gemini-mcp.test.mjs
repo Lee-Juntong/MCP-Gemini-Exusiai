@@ -194,6 +194,21 @@ test('scoped clients get workspace-first routing and preview defaults', () => {
     assert.equal(workspace.inputSchema.properties.apply.default, false);
     assert.equal(workspace.inputSchema.properties.folder.not?.const, root ? undefined : '.');
     assert.match(inline.description, /Prefer gemini_workspace/);
+    assert.match(init.result.instructions, /folder and attachments/);
+    assert.match(inline.description, /Do not paste or truncate large documents/);
+    assert.equal(inline.inputSchema.properties.attachments.maxItems, 10);
+  }
+});
+
+test('attachment calls reject missing scope and traversal before opening Edge', () => {
+  const call = args => JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',
+    params:{name:'gemini_run',arguments:{prompt:'Review approved manuscript',...args}}}) + '\n';
+  let result = JSON.parse(run([],call({folder:'.',attachments:['README.md']})).stdout);
+  assert.match(result.result.content[0].text,/Configure a workspace or staging root/);
+  for (const args of [{attachments:['README.md']}, {folder:'..',attachments:['README.md']},
+    {folder:'.',attachments:['../README.md']}, {folder:'.',attachments:[]}]) {
+    result = JSON.parse(run([],call(args),process.cwd()).stdout);
+    assert.equal(result.result.isError,true);
   }
 });
 

@@ -4,13 +4,15 @@
 
 本项目是 [MCP SuperAssistant G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的独立维护分支。上游扩展让 Gemini 调用本地工具。本分支还让 Codex、Antigravity 和 Claude Code 通过本地 stdio MCP 服务器调用 Gemini 网页版。Windows 用户只需 Node 和 Edge，无需构建浏览器扩展。
 
-- `gemini_run` 根据任务选择模型、思考强度及模式，支持手动指定账号。
+- `gemini_run` 根据任务选择模型、思考强度及模式，支持手动指定账号及上传经批准的文档。
 - `gemini_workspace` 仅发送指定文件，默认预览，经授权后验证并写入。
 - 启用 `gemini_job` 后，可在同一连接中异步获取结果。
 
 [并发测试报告](GEMINI_LAYOUT.md) 同时记录失败与清理限制。普通对话模式会错开提交，及时关闭已完成的标签页，遇到 Google 人工验证即停止当前 MCP 连接的请求。默认确认删除操作后不再重新访问对话，可用 `GEMINI_VERIFY_DELETION=1` 启用严格复查。并发上限允许排队，不保证远端同时运行同样数量的任务。
 
 默认使用临时对话。可选的单标签页模式会创建普通对话并尝试在完成后删除。清理失败时对话可能保留在历史记录中。提示和指定文件会发送给 Google，请勿包含敏感信息。
+
+长篇论文审阅请用 `gemini_run` 的 `folder` 和 `attachments` 上传 ZIP、PDF 或文本，并保持提示简短。不要截断论文或粘贴全文来绕过提示长度限制。仅上传任务目录下明确列出的文件，ZIP 内的全部内容也会发送给 Google。参见[上传配置与限制](GEMINI_EDGE_SUBAGENT.md#document-uploads)。
 
 ### 复制给本地智能体的安装提示
 

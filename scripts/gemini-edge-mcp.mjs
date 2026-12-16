@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 // Only access managed tabs. Never enumerate browser targets.
+import { stageAttachments, uploadAttachments } from './gemini-upload.mjs';
 import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
@@ -52,12 +53,14 @@ function printMetrics() {
 
 const TOOL = {
   name: 'gemini_run',
-  description: 'Keep short questions and small edits local. Delegate substantial reviews or analysis to Gemini Chat. Prefer gemini_workspace for larger bounded edits. Never paste rejected files or secrets.',
+  description: 'Keep short questions and small edits local. Delegate substantial reviews or analysis to Gemini Chat. Prefer gemini_workspace for larger bounded edits. For full manuscripts or documents exceeding the inline limit, stage approved files and call gemini_run with folder and attachments, keeping the review instruction short. Do not paste or truncate large documents to fit. ZIP/PDF uploads support read-only analysis and explicit Task routing; Gemini may reject formats. Never paste rejected files or secrets.',
   inputSchema: {
     type: 'object',
     properties: {
       ...controls,
       prompt: { type: 'string', minLength: 1, maxLength: 20000 },
+      folder: { type:'string', description:'Task subfolder under the configured workspace or staging root. Required with attachments.' },
+      attachments: { type:'array', minItems:1, maxItems:10, uniqueItems:true, items:{type:'string'}, description:'Approved relative file paths to upload to Gemini. Supports ZIP/PDF and research text. Sends entire files to Google. No local edits. Requires folder and configured root.' },
       timeout_ms: { type: 'integer', minimum: 1000, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
       max_output_chars: { type: 'integer', minimum: 100, maximum: 20000, default: 2000 },
     },
@@ -226,7 +229,7 @@ async function runGemini(request) {
         await page.command('Page.enable');
         await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
         return page;
-      }, { admit, stop: verification.signal });
+      }, { admit, stop: verification.signal, upload: uploadAttachments });
       const run = multi ? session() : (edge.regular ??= session());
       try {
         return truncate(await run({ ...request, signal }), request.maxOutputChars);
@@ -244,7 +247,7 @@ async function runGemini(request) {
   }
 }
 
-async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed }) {
+async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed, attachments }) {
   const deadline = Date.now() + timeoutMs;
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
   let page, target;
@@ -274,6 +277,11 @@ async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode
     log('ready');
     await sleep(500);
     signal.throwIfAborted();
+    if (attachments) {
+      const prepared = await page.evaluate(`(${chatTurn})('',100,${deadline},false,${JSON.stringify({...selection,prepareOnly:true})})`);
+      if (!prepared?.ready) throw new Error(prepared?.error || 'Upload composer unavailable.');
+      await uploadAttachments(page, attachments, signal);
+    }
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
     Object.assign(observed, result.timing);
@@ -350,7 +358,7 @@ async function handle(message) {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. Use auto routing unless a strategy is clear. Request Task only with permission. Keep unsupported edits local.' +
+      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. For long-document review, use gemini_run folder and attachments with approved staged ZIP/PDF/text files. Keep prompts short, never paste oversized files or route uploads through the editing tool. Use auto routing unless a strategy is clear. Request Task only with permission. Keep unsupported edits local.' +
         (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
@@ -382,7 +390,7 @@ async function handle(message) {
     return fail(message.id, -32602, 'Background requires gemini_run and GEMINI_ASYNC=1.');
   }
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
-  if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters.');
+  if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters. For long documents, stage approved files and use gemini_run folder and attachments.');
   const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, args.background || regular ? 900000 : MAX_TIMEOUT_MS);
   const controller = new AbortController();
   let key = message.id;
@@ -398,8 +406,13 @@ async function handle(message) {
   const deadline = Date.now() + timeoutMs;
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   const observed = {};
+  let attachments;
   try {
     const selection = route(args);
+    if (args.attachments !== undefined) {
+      if (name !== TOOL.name) throw new Error('Attachments are available on gemini_run only.');
+      attachments = stageAttachments(root, args.folder, args.attachments, !!staging);
+    }
     if (args.background) {
       if (jobs.size >= 32) throw new Error('Job retention limit reached. Wait for results to expire.');
       pending = { id: crypto.randomUUID(), controller, waiters: new Set() };
@@ -411,7 +424,7 @@ async function handle(message) {
     }
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
-      timeoutMs, deadline,
+      timeoutMs, deadline, attachments,
       maxOutputChars, rawCode, selection, observed,
       signal: controller.signal,
     });
@@ -431,6 +444,7 @@ async function handle(message) {
     finish({ isError: true, ...note(text + warning) });
   } finally {
     clearTimeout(timer);
+    attachments?.cleanup();
     active.delete(key);
   }
 }

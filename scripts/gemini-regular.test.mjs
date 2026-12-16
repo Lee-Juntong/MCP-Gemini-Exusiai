@@ -5,7 +5,7 @@ import { regularSession, serialQueue, verificationGate } from './gemini-regular.
 const request = (i, signal = new AbortController().signal) =>
   ({ prompt: String(i), signal, observed: {}, timeoutMs: 900000, selection: {} });
 
-function fakeBrowser({ stale = false, response } = {}) {
+function fakeBrowser({ stale = false, response, delayedComposer = false } = {}) {
   const urls = [], chats = new Map(), polls = new Map();
   let submitting = false;
   async function open() {
@@ -43,13 +43,25 @@ function fakeBrowser({ stale = false, response } = {}) {
         }
         assert.ok(source.startsWith('(async function removeOwned'));
         chats.delete(current);
-        current = '/app';
+        current = delayedComposer ? '/transition' : '/app';
         return 'submitted';
       },
     };
   }
   return { open, urls, chats };
 }
+
+test('delete-request policy returns the answer during a delayed composer transition', async () => {
+  const { open, urls } = fakeBrowser({ delayedComposer: true });
+  const run = regularSession(open, { pause: async () => {}, verifyDeletion: false });
+  for (const i of [1, 2]) {
+    const job = request(i);
+    assert.equal(await run(job), String(i));
+    assert.equal(job.observed.cleanup, 'delete-requested');
+    assert.equal(job.observed.pendingPath, undefined);
+  }
+  assert.deepEqual(urls, ['/app', '/app']);
+});
 
 for (const multi of [false, true]) {
   for (const n of [1, 5, 10, 15]) {

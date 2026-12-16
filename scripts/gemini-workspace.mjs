@@ -27,7 +27,7 @@ function check(ok, reason) {
 }
 
 const source = /\.(?:[cm]?[jt]sx?|py|rs|go|java|cs|c|cpp|h|hpp|rb|swift|kt|css|html|md|txt|sql|r|lean)$/i;
-function parts(name) {
+export function parts(name) {
   check(typeof name === 'string' && name.length <= 240, 'Invalid relative path.');
   const segments = name.split(/[\\/]/);
   for (const part of segments) {
@@ -39,7 +39,7 @@ function parts(name) {
 }
 
 // Never traverse a link/junction. Only the host selects paths, never the model.
-function inspect(root, segments) {
+export function inspect(root, segments) {
   let current = root;
   for (const part of segments) {
     current = path.join(current, part);

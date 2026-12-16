@@ -4,6 +4,26 @@ import { route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
 
+test('attachment preparation selects an empty private composer without submitting', async t => {
+  let sends = 0;
+  const box = { innerText: '', closest: () => ({ querySelectorAll: () => [] }) };
+  const document = {
+    querySelectorAll: q => q.includes('bard-sidenav') ? [{}] : [],
+    querySelector: q => q.includes('SignOutOptions') || q.includes('Turn off temporary') ? {} :
+      q.includes('ql-editor') ? box : null,
+    execCommand: () => { sends++; },
+  };
+  for (const [key,value] of Object.entries({document, getComputedStyle: () => ({display:'none'}),
+    location:{origin:'https://gemini.google.com',pathname:'/app'}})) {
+    const old = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(() => old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
+  }
+  assert.deepEqual(await chatTurn('',100,Date.now()+10000,false,{mode:'chat',prepareOnly:true}),{ready:true});
+  assert.equal(sends,0);
+  assert.equal(box.innerText,'');
+});
+
 test('privacy style is restored after document hydration without reading chat data', t => {
   let callback, appends = 0;
   const style = { isConnected: false };

@@ -6,7 +6,26 @@ After the rerun below, the user requested removal of post-delete verification. C
 
 Substantive answers count as completed tool responses regardless of whether they match the numeric reference. Arithmetic and exact-format checks remain diagnostics and do not reject replies or trigger retries. Explicit service errors remain failures.
 
-The measurements below used the stricter policy. They have not been rerun with verification disabled because manual Google verification remains pending. No navigation or memory reduction for this latest policy has been measured.
+The newest measurements below disable verification. Earlier tables retain the stricter policy for comparison. Successful Delete confirmations are reported as requests only, without claiming that the chats are inaccessible or erased.
+
+### Deletion-verification-off rerun, December 16, 2026
+
+Prompts were Neon Low multiplication checks, launched together in a fresh bridge per cell. Ordinary substantive answers count as completed even when they miss the numeric reference. No retry was made within a cell. Token counts are `o200k_base` over MCP JSON requests and replies, including errors and trace. They exclude host reasoning and Gemini's internal usage. Edge memory is peak sampled process-tree RSS and may double-count shared pages. Navigation counters are from bridge audit events. `document` means top-level browser-document navigation, while `same-document` means application route changes. Delete requests are not deletion verification.
+
+| Jobs | Layout | Replies | Median / batch seconds | Peak Edge / Node MiB | MCP wire tokens | Explicit navigations | Document / same-document | Delete requested |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Shared | 0/1 substantive, service error | 15.39 / 15.39 | 1029.5 / 65.6 | 115 | 1 | 1 / 3 | 1 |
+| 1 | Multi | 1/1 exact | 35.50 / 35.50 | 1051.5 / 65.9 | 113 | 1 | 1 / 3 | 1 |
+| 5 | Shared | 4/5 substantive, one deadline | 79.66* / 920.20 | 1767.3 / 67.0 | 577 | 10 | 10 / 16 | 4/5 |
+| 5 | Multi | 5/5 exact | 90.47 / 125.53 | 1512.9 / 66.0 | 565 | 5 | 5 / 15 | 5/5 |
+
+`*` The shared median covers all five responses including the 920-second timeout. Among four replies only, the median was 71.31 seconds. A second shared one-job attempt failed at CDP connection startup before any navigation (1.67 seconds, 109 tokens, 257.6 MiB Edge). The table's shared one-job row is the first completed bridge attempt, which returned an explicit Gemini service error after a Delete request. This illustrates substantial startup and service variation.
+
+At five jobs, multi-tab used five explicit navigations versus ten for the shared layout, and its sampled peak Edge RSS was 254.4 MiB lower. Shared-tab finished four answers sooner in aggregate but the fifth timed out. The median was 10.81 seconds lower for the four shared responses. Wire tokens differed by 12 total, or 2.4 per requested job. These are single runs. They do not establish a stable latency or memory advantage. The multi five-job response was five of five exact for a synthetic arithmetic check. Correctness is diagnostic only, and no user's coding or research task was used.
+
+Deletion verification was disabled. The successful delete-dialog confirmations were 1/1, 1/1, 4/5 and 5/5. The remaining shared chat URL is retained in the private local benchmark log for cleanup. No separate revisit was done to verify server-side deletion. No Google verification page appeared during these measured cells.
+
+The rerun used a development build changed during diagnosis, rather than a frozen release. The shared five-job attempt lasted about 15 minutes and had one timed-out collection. Token and navigation measurements include that failure. Treat all values as exploratory, not a throughput guarantee.
 
 ## Scheduler optimization rerun
 
