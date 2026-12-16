@@ -135,7 +135,12 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       if (/^\/app\/[a-z0-9]+$/i.test(path) && users.length === 1 && users[0].textContent.includes(selection.marker)) {
         return { path, timing: { model, effort: checkedEffort, mode: modeEvidence } };
       }
-      stage = 'waiting for chat URL. Cleanup unconfirmed';
+      const owned = users.length === 1 && users[0].textContent.includes(selection.marker);
+      const body = owned && replies[0]?.querySelector('message-content, .model-response-text');
+      const service = body && /^(I seem to be encountering an error|I encountered an error|I'm having a hard time fulfilling)/i.test(body.innerText.trim());
+      const state = !users.length ? 'no turn' : !owned ? 'marker missing' : service ? 'service error' :
+        busy() ? 'generating' : body?.innerText?.trim() ? 'reply visible' : 'no reply';
+      stage = 'waiting for chat URL (' + (path === '/app' ? 'home' : 'unknown route') + ', ' + state + '). Cleanup unconfirmed';
       continue;
     }
     const limitTurns = continuation === 'message' ? 2 : 1;

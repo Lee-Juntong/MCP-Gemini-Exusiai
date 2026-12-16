@@ -64,3 +64,6 @@ pages/content/src/shared/firebase-config.ts
 pages/content/src/utils/migration-bridge.ts
 pages/content/src/utils/siteAdapter.ts
 pages/content/src/utils/themeDetector.ts
+
+# Local Python benchmark caches
+__pycache__/

@@ -1,5 +1,6 @@
 """Live Windows test. Run only with a dedicated, signed-in primary profile."""
-import json, os, statistics, subprocess, tempfile, threading, time
+import json, os, re, statistics, subprocess, tempfile, threading, time
+from collections import Counter
 from pathlib import Path
 import psutil
 import tiktoken
@@ -52,30 +53,56 @@ def batch(layout, n):
         p.stdin.flush()
         latencies, replies, correct, numeric = [], [], 0, 0
         challenge = False
+        completed = mentions = 0
+        outcomes = Counter()
         for line in p.stdout:
             latencies.append(round(time.monotonic()-start, 2))
             replies.append(line.strip())
+            with (directory / f'{layout}-{n}-replies.jsonl').open('a', encoding='utf8') as raw:
+                print(line.strip(), file=raw)
             r = json.loads(line)
             answer = r.get('result',{}).get('content',[{'text':'error'}])[0]['text']
             challenge |= answer.startswith('Google verification required.')
             value = expected.pop(r['id'])
             valid = answer.startswith('[ui neon low chat') and ' deleted]\n' in answer
+            completed += valid
             body = answer.split('\n',1)[1].strip() if valid else ''
+            mentions += bool(re.search(r'(?<!\d)' + value + r'(?!\d)', body))
             numeric += body.split('\n')[0].strip() == value
             ok = body == value
             correct += ok
-            if not ok:
-                print('mismatch', layout, n, r['id'], answer[:55], flush=True)
+            outcomes['exact' if ok else 'service_error' if 'Gemini service error.' in answer else
+                     'tool_error' if not valid else 'other_numeric_text' if re.search(r'\d', body)
+                     else 'non_numeric_text'] += 1
+            if not valid:
+                print('mismatch', layout, n, r['id'], answer.split(' Cleanup')[0][:70], flush=True)
             if len(replies) == n:
                 break
         p.stdin.close()
         p.wait(timeout=20)
         done.set()
         monitor.join()
+    # Keep answers private for correctness review. Never publish raw chat URLs or markers.
+    (directory / f'{layout}-{n}-replies.jsonl').write_text('\n'.join(replies), encoding='utf8')
     audit_rows = [json.loads(line) for line in audit.read_text().splitlines() if line.startswith('{')]
     paths = {r['path'] for r in audit_rows if 'path' in r}
     deleted = {r['gone'] for r in audit_rows if 'gone' in r}
-    row = dict(layout=layout, jobs=n, correct=correct, numeric=numeric, created=len(paths), deleted=len(paths & deleted),
+    challenge |= any(r.get('verification') for r in audit_rows)
+    navigation = Counter(r['navigation'] for r in audit_rows if 'navigation' in r)
+    failures = Counter(r['failure'] for r in audit_rows if 'failure' in r)
+    tabs = peak_tabs = outstanding = peak_chats = 0
+    for event in audit_rows:
+        tabs += (event.get('tab') == 'open') - (event.get('tab') == 'close')
+        peak_tabs = max(tabs, peak_tabs)
+        outstanding += ('path' in event) - ('gone' in event)
+        peak_chats = max(outstanding, peak_chats)
+    row = dict(layout=layout, jobs=n, correct=correct, numeric=numeric, mentions=mentions, created=len(paths), deleted=len(paths & deleted),
+               document_navigations=sum(bool(r.get('documentNavigation')) for r in audit_rows),
+               same_document_navigations=sum(bool(r.get('sameDocumentNavigation')) for r in audit_rows),
+               submission_failure=sum(r.get('failure') == 'submit' for r in audit_rows) > 0 and len(paths) < n,
+               service_errors=sum(bool(r.get('serviceError')) for r in audit_rows),
+               outcomes=outcomes, navigations=sum(navigation.values()), by_stage=navigation, failures=failures, verification=challenge,
+               peak_tabs=peak_tabs, peak_open_chats=peak_chats, completed=completed,
                edge_mib=round(peak[0]/2**20,1), node_mib=round(peak[1]/2**20,1),
                median_s=round(statistics.median(latencies),2) if len(latencies)==n else None,
                batch_s=max(latencies) if len(latencies)==n else None,
@@ -83,7 +110,9 @@ def batch(layout, n):
     print(json.dumps(row), flush=True)
     with (directory/'results.jsonl').open('a') as f:
         print(json.dumps(row),file=f)
-    if paths != deleted or challenge or len(replies) != n:
+    if challenge:
+        raise SystemExit('Google verification required. Stop and verify manually before a new batch.')
+    if paths != deleted or len(paths) != n or completed != n or len(replies) != n:
         raise SystemExit('Check audit before continuing.')
 
 

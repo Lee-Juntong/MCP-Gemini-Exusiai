@@ -5,7 +5,7 @@ import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
-import { regularSession } from './gemini-regular.mjs';
+import { regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
@@ -136,6 +136,8 @@ class CdpPage {
   constructor(webSocketDebuggerUrl) {
     this.socket = new WebSocket(webSocketDebuggerUrl);
     this.nextId = 0;
+    this.stopOnVerification = () => this.close();
+    verification.signal.addEventListener('abort', this.stopOnVerification, { once: true });
     this.pending = new Map();
     this.ready = new Promise((resolve, reject) => {
       this.socket.addEventListener('close', () => reject(new Error('Edge closed.')), { once: true });
@@ -155,6 +157,14 @@ class CdpPage {
       message = JSON.parse(String(raw));
     } catch {
       return;
+    }
+    if (message.method === 'Page.frameNavigated' && !message.params.frame.parentId) {
+      this.mainFrame = message.params.frame.id;
+      audit({ documentNavigation: true });
+      verification.check(message.params.frame.url);
+    }
+    if (message.method === 'Page.navigatedWithinDocument' && message.params.frameId === this.mainFrame) {
+      audit({ sameDocumentNavigation: true });
     }
     if (!message.id) return;
     const request = this.pending.get(message.id);
@@ -188,6 +198,7 @@ class CdpPage {
   }
 
   close() {
+    verification.signal.removeEventListener('abort', this.stopOnVerification);
     try { this.socket.close(); } catch { /* already closed */ }
   }
 }
@@ -197,22 +208,40 @@ const maxTabs = Math.floor(clampNumber(process.env.GEMINI_MAX_TABS, 2, 1, maxTur
 const regular = process.env.GEMINI_CHAT_POLICY === 'delete';
 const multi = regular && process.env.GEMINI_REGULAR_LAYOUT === 'multi';
 const withBrowser = browserPool(acquireProfile, launch, regular && !multi ? maxTurns : maxTabs);
+const verification = verificationGate();
 async function runGemini(request) {
-  const { selection, signal } = request;
-  return withBrowser(profileFor(selection.account), signal, async edge => {
-    if (!regular) return runTab(edge, request);
-    const session = () => regularSession(async token => {
-      const target = await openChat(edge.endpoint, token);
-      const page = new CdpPage(target.webSocketDebuggerUrl);
-      await page.command('Page.setWebLifecycleState', { state: 'active' });
-      await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
-      await page.command('Page.enable');
-      await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
-      return page;
+  const signal = AbortSignal.any([request.signal, verification.signal]);
+  signal.throwIfAborted();
+  try {
+    return await withBrowser(profileFor(request.selection.account), signal, async edge => {
+      if (!regular) return runTab(edge, { ...request, signal });
+      const admit = edge.admit ??= serialQueue();
+      let target, page;
+      const session = () => regularSession(async token => {
+        target = await openChat(edge.endpoint, token);
+        audit({ tab: 'open' });
+        page = new CdpPage(target.webSocketDebuggerUrl);
+        await page.command('Page.setWebLifecycleState', { state: 'active' });
+        await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await page.command('Page.enable');
+        await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
+        return page;
+      }, { admit, stop: verification.signal });
+      const run = multi ? session() : (edge.regular ??= session());
+      try {
+        return truncate(await run({ ...request, signal }), request.maxOutputChars);
+      } finally {
+        if (multi && target) {
+          page?.close();
+          const closed = await Promise.race([edge.closeTab(target.id).catch(() => null), sleep(1000)]);
+          if (closed?.success) audit({ tab: 'close' });
+        }
+      }
     });
-    const run = multi ? session() : (edge.regular ??= session());
-    return truncate(await run(request), request.maxOutputChars);
-  });
+  } catch (error) {
+    verification.signal.throwIfAborted();
+    throw error;
+  }
 }
 
 async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed }) {
@@ -366,6 +395,7 @@ async function handle(message) {
     const id = pending.id;
     setTimeout(() => jobs.delete(id), 600000).unref();
   };
+  const deadline = Date.now() + timeoutMs;
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   const observed = {};
   try {
@@ -381,7 +411,7 @@ async function handle(message) {
     }
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
-      timeoutMs,
+      timeoutMs, deadline,
       maxOutputChars, rawCode, selection, observed,
       signal: controller.signal,
     });
@@ -405,7 +435,25 @@ async function handle(message) {
   }
 }
 
-if (process.argv.includes('--help')) {
+// The local benchmark recovery utility can inspect a fresh, isolated tab only.
+export async function withAuditPage(work) {
+  const signal = AbortSignal.any([verification.signal, AbortSignal.timeout(120000)]);
+  return withBrowser(profileFor('primary'), signal, async edge => {
+    const target = await openChat(edge.endpoint, signal);
+    const page = new CdpPage(target.webSocketDebuggerUrl);
+    try {
+      await page.command('Page.enable');
+      await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
+      return await work(page, signal);
+    } finally {
+      page.close();
+    }
+  });
+}
+
+if (!import.meta.main) {
+  // Imported by the benchmark utility. Leave stdin untouched.
+} else if (process.argv.includes('--help')) {
   console.error('Default: MCP stdio. --staging-root <absolute-folder>: fallback workspace. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder] or --claude-config [absolute-staging-root]: print MCP client JSON.');
 } else if (process.argv[2] === '--claude-config') {
   const args = [fileURLToPath(import.meta.url)];

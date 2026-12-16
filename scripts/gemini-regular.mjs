@@ -37,107 +37,175 @@ function readOwned(path, marker, raw, limit) {
   if (text) return {text:text.slice(0,limit+1)};
 }
 
-// Serialize only interactions with the shared tab, leaving generation on Gemini.
-export function regularSession(open) {
-  let page, current, tail = Promise.resolve();
-  function visit(path, signal, work) {
-    const task = tail.then(async () => {
-      signal.throwIfAborted();
-      page ??= await open(signal);
-      if (current !== path || path === '/app') {
-        current = undefined;
-        const result = await page.command('Page.navigate',{url:'https://gemini.google.com'+path});
-        if (result.errorText) throw new Error('Navigation failed');
-        current = path;
+export function audit(event) {
+  if (process.env.GEMINI_BENCH_AUDIT === '1') console.error(JSON.stringify(event));
+}
+
+// A challenge stops this connection, including other profiles. Never replay a prompt.
+export function verificationGate() {
+  const controller = new AbortController();
+  return {
+    signal: controller.signal,
+    check(url) {
+      if (controller.signal.aborted || !URL.canParse(url)) return;
+      const { hostname, pathname } = new URL(url);
+      if (hostname === 'www.google.com' && /^\/sorry(?:\/|$)/.test(pathname)) {
+        audit({ verification: true });
+        controller.abort(new Error('Google verification required. Verify manually and reconnect MCP.'));
       }
-      return work(async (fn,...args) => page.evaluate('('+fn+')(...'+JSON.stringify(args)+')'));
-    });
-    tail = task.catch(() => {});
-    return task;
+    },
+  };
+}
+
+// Cancel waiting callers immediately without releasing an occupied slot.
+export function serialQueue() {
+  const waiting = new Set();
+  let busy = false, blocked;
+  function next() {
+    if (!busy) waiting.values().next().value?.();
   }
-  return async ({signal, selection, prompt, maxOutputChars, rawCode, observed, timeoutMs}) => {
+  const queue = (signal, work) => new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const cancel = () => { waiting.delete(start); reject(signal.reason); };
+    const start = async () => {
+      waiting.delete(start);
+      signal.removeEventListener('abort', cancel);
+      busy = true;
+      try {
+        if (blocked) throw blocked;
+        resolve(await work());
+      }
+      catch (error) { reject(error); }
+      finally { busy = false; next(); }
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    waiting.add(start);
+    next();
+  });
+  queue.block = () => { blocked = new Error('Previous chat URL unconfirmed. Reconnect after checking cleanup. Nothing sent.'); };
+  return queue;
+}
+
+export function composerReady() {
+  return location.origin === 'https://gemini.google.com' && location.pathname === '/app' &&
+    document.readyState === 'complete' && !!document.querySelector('a[href*="SignOutOptions"]') &&
+    !!document.querySelector('.ql-editor.textarea') && !document.querySelector('user-query,model-response') &&
+    !!document.querySelector('button[aria-label="Turn on temporary chat" i]');
+}
+
+// Serialize submissions across tabs. A second queue protects just this tab.
+export function regularSession(open, { admit = serialQueue(), stop, pause = sleep } = {}) {
+  const visit = serialQueue();
+  let page, current;
+  function evaluate(fn, ...args) {
+    stop?.throwIfAborted();
+    return page.evaluate('(' + fn + ')(...' + JSON.stringify(args) + ')');
+  }
+  async function navigate(path, purpose) {
+    stop?.throwIfAborted();
+    current = undefined;
+    audit({ navigation: purpose });
+    const result = await page.command('Page.navigate', { url: 'https://gemini.google.com' + path });
+    if (result.errorText) throw new Error('Navigation failed.');
+    current = path;
+  }
+
+  return async ({ signal, selection, prompt, maxOutputChars, rawCode, observed, timeoutMs, deadline = Date.now() + timeoutMs }) => {
     const marker = 'MCP-' + crypto.randomUUID();
-    const deadline = Date.now()+timeoutMs;
-    const submitted = await visit('/app',signal,async evaluate => {
-      for (let i=0; i<120; i++) {
-        await sleep(500,undefined,{signal});
-        const state = await evaluate(() => location.hostname==='www.google.com' && location.pathname.startsWith('/sorry')
-          ? 'verification' : location.origin==='https://gemini.google.com' && location.pathname==='/app' && document.readyState==='complete' &&
-          !!document.querySelector('.ql-editor.textarea') && !!document.querySelector('button[aria-label="Turn on temporary chat" i]'));
-        if (state === 'verification') throw new Error('Google verification required. Open the dedicated profile manually. Nothing sent.');
-        if (state) {
-          signal.throwIfAborted();
-          const result = await evaluate(chatTurn, '['+marker+']\n'+prompt,maxOutputChars,Math.min(deadline,Date.now()+90000),rawCode,{...selection,marker});
-          current = result?.path;
-          return result;
+    let stage = 'queue';
+    const wait = (ms, token) => pause(ms, undefined, { signal: token });
+    async function cleanup(token) {
+      stage = 'delete';
+      if (current !== path) await navigate(path, 'recovery');
+      for (let i = 0; i < 40; i++) {
+        token.throwIfAborted();
+        const state = await evaluate(removeOwned, path, marker);
+        if (state === 'submitted') break;
+        if (i === 39 || !['guard', 'menu'].includes(state)) throw new Error('Delete ' + state);
+        await wait(500, token);
+      }
+      stage = 'verify';
+      // Require a new document. The previous composer can still be visible at navigation.
+      let before = await evaluate(() => performance.timeOrigin);
+      await navigate(path, 'verify');
+      for (let i = 0; i < 120; i++) {
+        await wait(500, token);
+        if (await evaluate(() => performance.timeOrigin) === before) continue;
+        if (await evaluate(composerReady)) {
+          current = '/app';
+          delete observed.pendingPath;
+          audit({ gone: path });
+          return;
+        }
+        // Allow one delayed recheck if Gemini loaded the conversation before deletion propagated.
+        if (i === 59 && await evaluate(p => location.pathname === p, path)) {
+          before = await evaluate(() => performance.timeOrigin);
+          await navigate(path, 'recheck');
         }
       }
-      throw new Error('Regular composer unavailable. Nothing sent.');
-    });
-    if (!submitted?.path || !/^\/app\/[a-z0-9]+$/i.test(submitted.path)) throw new Error(submitted?.error || 'Cleanup unconfirmed.');
-    const {path,timing} = submitted;
-    if (process.env.GEMINI_BENCH_AUDIT === '1') console.error(JSON.stringify({path,marker}));
-    observed.pendingPath = path;
-    Object.assign(observed,timing);
-    let attempted = false;
+      throw new Error('Deletion could not be verified.');
+    }
+    let path;
     try {
-      for (;;) {
-        await sleep(2000,undefined,{signal});
-        const answer = await visit(path,signal,async evaluate => {
-          for (let i=0;i<80;i++) {
-            await sleep(500,undefined,{signal});
-            const result = await evaluate(readOwned,path,marker,rawCode,maxOutputChars);
-            if (result) {
-              if (result.error === 'Conversation changed') throw new Error(result.error);
-              attempted = true;
-              let deleted = await evaluate(removeOwned,path,marker);
-              if (deleted === 'menu' || deleted === 'action' || deleted === 'dialog') {
-                await page.command('Page.navigate',{url:'https://gemini.google.com'+path});
-                for(let i=0;i<60;i++){
-                  await sleep(500);
-                  deleted = await evaluate(removeOwned,path,marker);
-                  if (deleted !== 'guard' && deleted !== 'menu') break;
-                }
-              }
-              current = undefined;
-              if (deleted !== 'submitted') throw new Error('Delete '+deleted);
-              const check = await page.command('Page.navigate',{url:'https://gemini.google.com'+path});
-              if (check.errorText) throw new Error('Cannot verify deletion.');
-              let gone = false;
-              for(let n=0;n<120;n++){
-                if (n===40 || n===80) await page.command('Page.navigate',{url:'https://gemini.google.com'+path});
-                await sleep(500);
-                gone = await evaluate(() => location.origin==='https://gemini.google.com' &&
-                  location.pathname==='/app' && !!document.querySelector('a[href*="SignOutOptions"]') &&
-                  !!document.querySelector('.ql-editor.textarea') && !document.querySelector('user-query'));
-                if(gone) break;
-              }
-              if (!gone) throw new Error('Chat still accessible.');
-              delete observed.pendingPath;
-              if (process.env.GEMINI_BENCH_AUDIT === '1') console.error(JSON.stringify({gone:path}));
-              return result;
-            }
+      await admit(signal, () => visit(signal, async () => {
+        stage = 'composer';
+        page ??= await open(signal);
+        signal.throwIfAborted();
+        if (current !== '/app') await navigate('/app', 'composer');
+        for (let i = 0; i < 120; i++) {
+          await wait(500, signal);
+          if (!await evaluate(composerReady)) continue;
+          signal.throwIfAborted();
+          stage = 'submit';
+          current = undefined;
+          let result;
+          try {
+            result = await evaluate(chatTurn, '[' + marker + ']\n' + prompt, maxOutputChars,
+              deadline, rawCode, { ...selection, marker });
+          } catch (error) {
+            admit.block();
+            throw error;
           }
-        });
-        if (answer) {
-          if (answer.error) return Promise.reject(new Error(answer.error));
-          return answer.text;
+          if (!/^\/app\/[a-z0-9]+$/i.test(result?.path)) {
+            if (!result?.error?.includes('Nothing sent.')) admit.block();
+            throw new Error(result?.error || 'Chat URL unavailable. Cleanup unconfirmed.');
+          }
+          current = path = observed.pendingPath = result.path;
+          audit({ path, marker });
+          Object.assign(observed, result.timing);
+          return;
         }
-      }
-    } catch (error) {
-      if (!attempted && observed.pendingPath) {
-        const cleanup = AbortSignal.timeout(30000);
-        await visit(path,cleanup,async evaluate => {
-          for (let n=0;n<40;n++) {
-            await sleep(500,undefined,{signal:cleanup});
-            const state = await evaluate(removeOwned,path,marker);
-            if (state === 'guard' || state === 'menu') continue;
-            current = undefined;
-            break;
+        throw new Error('Regular composer unavailable. Nothing sent.');
+      }));
+
+      stage = 'collect';
+      // Give the next submission a turn. Once back, poll the DOM in place.
+      await wait(2000, signal);
+      return await visit(signal, async () => {
+        if (current !== path) await navigate(path, 'collect');
+        for (;;) {
+          await wait(500, signal);
+          const result = await evaluate(readOwned, path, marker, rawCode, maxOutputChars);
+          if (!result) continue;
+          if (result.error === 'Conversation changed') throw new Error(result.error);
+          await cleanup(AbortSignal.any([AbortSignal.timeout(90000), ...(stop ? [stop] : [])]));
+          stage = 'answer';
+          if (result.error) throw new Error(result.error);
+          const service = /^(I seem to be encountering an error|I encountered an error|I'm having a hard time fulfilling)/i.test(result.text);
+          if (service) {
+            audit({ serviceError: true });
+            throw new Error('Gemini service error. No automatic retry or account switch.');
           }
-        }).catch(() => {});
+          return result.text;
+        }
+      });
+    } catch (error) {
+      audit({ failure: stage });
+      if (stage === 'collect' && observed.pendingPath && !stop?.aborted) {
+        const token = AbortSignal.any([AbortSignal.timeout(30000), ...(stop ? [stop] : [])]);
+        await visit(token, () => cleanup(token)).catch(() => audit({ failure: stage }));
       }
-      throw new Error(error.message+' Cleanup unconfirmed for '+path);
+      throw error;
     }
   };
 }

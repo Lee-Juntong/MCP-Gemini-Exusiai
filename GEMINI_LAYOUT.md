@@ -1,5 +1,79 @@
 # Gemini Web concurrency on Windows, December 16, 2026
 
+## Scheduler optimization rerun
+
+The updated bridge admits one submission at a time per profile, including waiting for the chat URL. Generation can overlap after a URL is captured. Finished multi-layout tabs close immediately. A shared tab polls a conversation in place instead of repeatedly reloading unfinished conversations. It reuses the empty composer after verified deletion.
+
+Deletion still requires the captured URL and unique prompt marker. After deleting, verification requires a new document and an empty signed-in composer when revisiting that URL. One delayed recheck is allowed when the conversation route remains visible. An untrackable submission blocks further submissions for that profile. A Google verification redirect aborts all calls on the connection. Reconnect only after completing verification manually.
+
+**Five outstanding jobs is a provisional starting point. This experiment does not establish a safe request threshold.** The 15-job multi run had only two tracked chats open at peak because URL creation and generation were slow. Verification appeared at the start of the next shared batch, before submission. Cumulative traffic, session state and browser behavior remain possible contributors. This does not identify Google's detection criteria.
+
+### Rerun measurements
+
+All rows use the same Neon Low multiplication prompts as the earlier experiment. Time is the median time to each tool result and includes errors. It is not successful-job latency when any requests fail. Navigation counts here are explicit Page.navigate commands, including deletion checks. Automatic redirects and application route changes are separate counters in the final runner and were added after the first seven cells. They must not be inferred from the command counts.
+
+| Jobs | Layout | Peak Edge / Node MiB | Median / batch seconds | MCP tokens | Navigations | First-line arithmetic / exact output | Captured URLs verified inaccessible |
+|---:|---|---:|---:|---:|---:|---:|---|
+| 1 | Shared | 1119.3 / 66.3 | 429.14 / 429.14 | 111 | 2 | 1 / 1 | 1 of 1 |
+| 1 | Multi | 1097.4 / 80.4 | 16.86 / 16.86 | 126 | 2 | 0 / 0 | 1 of 1 |
+| 5 | Shared | 1867.7 / 69.7 | 67.91 / 108.33 | 618 | 12 | 0 / 0 | 5 of 5 |
+| 5 | Multi | 2026.3 / 73.1 | 42.75 / 83.69 | 626 | 10 plus 1 recovery | 0 / 0 | 4 of 5 inline, fifth verified in recovery |
+| 10 | Shared | 1979.1 / 74.0 | 166.12 / 268.94 | 1216 | 20 | 1 / 1 | 9 of 9 |
+| 10 | Multi | 1569.2 / 71.4 | 844.76 / 923.33 | 1209 | 14 | 5 / 1 | 6 of 6 |
+| 15 | Shared, verification blocked | 564.8 / 65.9 | 2.34 / 2.58 | 1695 | 1 | 0 / 0 | No submissions or URLs |
+| 15 | Multi | 2093.3 / 72.1 | 806.09 / 861.34 | 1747 | 31 | 4 / 2 | 15 of 15 |
+
+| Jobs | Layout | Observed peak tabs / tracked chats | Outcome notes |
+|---:|---|---:|---|
+| 1 | Shared | 1 / 1 | Correct answer and verified deletion |
+| 1 | Multi | 1 / 1 | Returned text failed the arithmetic check |
+| 5 | Shared | 1 / 2 | All five returned text, none passed arithmetic |
+| 5 | Multi | 3 / 2 | Four returned text, one deletion check needed external recovery |
+| 10 | Shared | 1 / 2 | Nine returned text, one Neon selection failure before send |
+| 10 | Multi | 2 / 1 | Five returned answers, one cleanup completed after the host deadline, one submission never yielded a URL, three held before opening tabs |
+| 15 | Shared | 1 / 0 | One document navigation hit verification, all fifteen calls stopped |
+| 15 | Multi | 3 / 2 | Four arithmetic answers and eleven explicit Gemini service errors, all captured chats verified inaccessible |
+
+The shared one-job run took about 292 seconds to acquire its URL. Two preliminary one-job diagnostics had timed out at an internal 90-second URL ceiling, even though the benchmark permitted 15 minutes. The optimized bridge now uses the request's original deadline, including time queued. The 15-minute deadline is unchanged.
+
+There were **42 captured URLs across the eight measured cells, all verified inaccessible**, including one separate recovery navigation. Three other submissions across diagnostics and the ten-job multi attempt never produced a captured URL. Their creation or retention cannot be ruled out. No unrelated history was inspected and no server-side erasure audit was performed.
+
+The early cells did not preserve raw responses or classify Gemini service-error text. Their failed arithmetic checks cannot retrospectively distinguish service errors from wrong answers. Later cells detect explicit service errors, and the final runner saves replies locally for review. It does not publish them. A service error is returned only after deletion verification. An error after deletion does not itself mean cleanup failed.
+
+### Before and after
+
+At five jobs, shared Edge peak fell from 2119.7 to 1867.7 MiB, about 12%, and median result time fell from 147.77 to 67.91 seconds. However, arithmetic correctness fell from 5/5 to 0/5. The earlier multi run was interrupted. These results do not establish an end-to-end performance improvement.
+
+At 10 and 15 jobs the original benchmark failed before reaching the composer. This rerun created and removed chats in three of those four cells, but it includes service errors and timeouts. The remaining shared-15 cell verified that the circuit breaker stops a whole queue after one navigation. It is a failure measurement, not throughput.
+
+| Accepted jobs | Shared wire tokens per job | Multi wire tokens per job | Shared explicit navigations per accepted job | Multi explicit navigations per accepted job |
+|---:|---:|---:|---:|---:|
+| 1 | 111.0 | 126.0 | 2.00 | 2.00 |
+| 5 | 123.6 | 125.2 | 2.40 | 2.00 plus recovery |
+| 10 | 121.6 | 120.9 | 2.00 | 1.40 |
+| 15 | 113.0, all blocked | 116.5 | 0.07, all blocked | 2.07 |
+
+Incremental wire tokens per extra accepted job from 1 to 5, 5 to 10 and 10 to 15 are 126.8, 119.6 and 95.8 for shared, and 125.0, 116.6 and 107.6 for multi. These mix successes and failures. A lower value caused by blocked submissions is not a token-efficiency improvement.
+
+### Reproduction and remaining work
+
+The live grid order was shared-1, multi-1, multi-5, shared-5, shared-10, multi-10, multi-15, shared-15. Each cell ran once. Code changed between cells while diagnosing the URL ceiling, delayed deletion and service-error reporting. The measurements describe that development session, with substantial order effects. They are not a controlled comparison of a frozen release.
+
+All 72 local bridge and Windows WebCodex tests passed, including simulated shared and multi jobs at 1, 5, 10 and 15. Simulated tests do not measure service capacity.
+
+Manual verification is required before further live testing. The dedicated primary window has been opened for the user. Next establish that one request works, then rerun five jobs on a frozen version before attempting higher counts. Do not automatically retry a submitted prompt or switch accounts.
+
+The runner counts explicit navigations by composer, collection, verification and delayed recheck. It separately records main-document navigation events and same-document route changes when running the current version. It reports peak open tabs and peak tracked, undeleted URLs. Neither is proof that remote generations overlap. Wire tokens use o200k_base over serialized requests and replies and exclude host reasoning, initialization and Gemini internal usage. Memory sampling and other measurement limits below still apply.
+
+To recover a captured URL after checking the private audit log, use the original account and profile. The utility navigates only pending captured URLs. It can delete only when URL and marker match.
+
+~~~powershell
+node scripts/check-layout-cleanup.mjs <private-audit.log>
+node scripts/check-layout-cleanup.mjs <private-audit.log> --delete-owned
+~~~
+
+## Earlier benchmark before scheduler optimizations
+
 **The shared tab completed five jobs. We could not measure successful throughput at 10 or 15.** Both layouts failed to reach the composer at those sizes. A subsequent single-page check found a Google manual verification redirect. That observation does not establish a service limit or what caused the redirect.
 
 ## Measurements

@@ -11,6 +11,8 @@ This independently maintained fork of [MCP SuperAssistant G](https://github.com/
 | `gemini_job` | Retrieve long answers asynchronously on the same connection when enabled. |
 | Browser management | Use dedicated Edge profiles and temporary tabs, or opt into sharing a tab across regular chats with checked deletion. |
 
+The [concurrency report](GEMINI_LAYOUT.md) includes failures and cleanup limitations. Regular-chat scheduling staggers submissions, closes completed tabs and stops the connection on Google verification. High request limits allow queueing and do not guarantee simultaneous remote execution.
+
 **Privacy.** Gemini receives the prompt and any selected files. Keep credentials and confidential data out. Regular chats enter account history and can survive a failed cleanup. Temporary Chat is the installation default.
 
 ### Ask your agent to install it
