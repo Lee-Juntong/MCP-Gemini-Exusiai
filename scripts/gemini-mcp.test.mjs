@@ -2,9 +2,85 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { edgeEnvironment, acquireProfile } from './start-gemini-edge.mjs';
+import { browserPool } from './gemini-pool.mjs';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+
+test('overlapping tabs share launch, cancel independently and release after the last tab', async () => {
+  const a = new AbortController(), b = new AbortController();
+  let launches = 0, releases = 0, stops = 0;
+  const ready = Promise.withResolvers();
+  const pool = browserPool(async () => () => releases++, async () => {
+    launches++;
+    await ready.promise;
+    return { stop: () => stops++ };
+  });
+  const first = pool('one', a.signal, () => assert.fail());
+  const second = pool('one', b.signal, () => 'ok');
+  a.abort();
+  await assert.rejects(first, /abort/i);
+  assert.equal(stops, 0);
+  ready.resolve();
+  assert.equal(await second, 'ok');
+  assert.deepEqual([launches, stops, releases], [1, 1, 1]);
+  await Promise.all(['one','two'].map(p => pool(p, b.signal, () => 'ok')));
+  assert.deepEqual([launches, stops, releases], [3, 3, 3]);
+});
+
+test('a second process cannot open a locked profile, then can acquire after release', async () => {
+  const release = await acquireProfile('.', AbortSignal.timeout(3000));
+  const code = "import { acquireProfile } from './scripts/start-gemini-edge.mjs'; (await acquireProfile('.', AbortSignal.timeout(2000), 0))()";
+  const attempt = () => spawnSync(process.execPath, ['--input-type=module','-e',code], { encoding:'utf8', timeout: 4000 });
+  try { assert.match(attempt().stderr, /profile busy/); } finally { release(); }
+  assert.equal(attempt().status, 0);
+});
+
+test('background job can be cancelled while queued without launching Edge', async t => {
+  const release = await acquireProfile('.', AbortSignal.timeout(3000));
+  const child = spawn(process.execPath, [server], { env: { ...process.env, GEMINI_EDGE_PROFILE: process.cwd(),
+    GEMINI_DEFAULT_ACCOUNT: 'primary', GEMINI_NEON_ACCOUNT: 'primary', GEMINI_ASYNC: '1' } });
+  t.after(() => { child.kill(); release(); });
+  const lines = createInterface({ input: child.stdout });
+  let seq = 0;
+  async function call(name, args) {
+    const response = once(lines, 'line', { signal: AbortSignal.timeout(3000) });
+    child.stdin.write(JSON.stringify({ jsonrpc:'2.0', id: ++seq, method:'tools/call', params:{name,arguments:args} }) + '\n');
+    return JSON.parse((await response)[0]);
+  }
+  const start = await call('gemini_run', {prompt:'test',background:true});
+  const id = start.result.content[0].text;
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.equal((await call('gemini_job',{id,action:'status'})).result.content[0].text,'running');
+  await call('gemini_job',{id,action:'cancel'});
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await call('gemini_job',{id,action:'result'})).result.isError,true);
+});
+
+test('Edge drops inherited Windows compatibility settings without changing host environment', () => {
+  const env = { __COMPAT_LAYER: 'DetectorsAppHealth', __compat_layer: 'RunAsInvoker', PATH: '/bin', GEMINI_DEFAULT_ACCOUNT: 'primary' };
+  assert.deepEqual(edgeEnvironment(env, 'win32'), { PATH: '/bin', GEMINI_DEFAULT_ACCOUNT: 'primary' });
+  assert.equal(env.__COMPAT_LAYER, 'DetectorsAppHealth');
+  assert.deepEqual(edgeEnvironment(env, 'linux'), env);
+});
 
 const server = fileURLToPath(new URL('./gemini-edge-mcp.mjs', import.meta.url));
 const run = (args, input = '', root = '') => spawnSync(process.execPath, [server, ...args], { input, env: { ...process.env, GEMINI_WORKSPACE_ROOT: root }, encoding: 'utf8', timeout: 5000 });
+
+test('Claude Code stdio entry launches and scopes edits to task folders', () => {
+  for (const root of [[], [process.cwd()]]) {
+    const entry = JSON.parse(run(['--claude-config', ...root]).stdout).mcpServers.gemini_edge;
+    assert.equal(entry.type, 'stdio');
+    assert.equal(entry.command, process.execPath);
+    assert.equal(entry.args[0], server);
+    const request = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n';
+    const tools = JSON.parse(run(entry.args.slice(1), request).stdout).result.tools;
+    assert.equal(tools.length, root.length + 1);
+    if (root.length) assert.equal(tools[0].inputSchema.properties.folder.not.const, '.');
+    for (const tool of tools) assert.equal(tool.inputSchema.properties.trace.type, 'boolean');
+  }
+});
 
 test('config generates a portable stdio entry', () => {
   const { command, args } = JSON.parse(run(['--config']).stdout).mcpServers.gemini_edge;
@@ -59,6 +135,11 @@ test('scoped clients get workspace-first routing and preview defaults', () => {
     const [init, list] = run(args, input, root).stdout.trim().split('\n').map(JSON.parse);
     assert.match(init.result.instructions, /Prefer gemini_workspace/);
     const [workspace, inline] = list.result.tools;
+    for (const tool of [workspace, inline]) {
+      assert.equal(tool.inputSchema.properties.strategy.default, 'auto');
+      assert.deepEqual(tool.inputSchema.properties.strategy.enum,
+        ['auto', 'implement', 'precise', 'reason', 'verify', 'explore', 'execute', 'economy']);
+    }
     assert.equal(workspace.name, 'gemini_workspace');
     assert.equal(workspace.inputSchema.properties.apply.default, false);
     assert.equal(workspace.inputSchema.properties.folder.not?.const, root ? undefined : '.');

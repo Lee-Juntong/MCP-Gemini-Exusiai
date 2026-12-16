@@ -7,8 +7,13 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   const signed = () => document.querySelector('a[href*="SignOutOptions"]');
   const busy = () => !!document.querySelector('button[aria-label^="Stop" i], button.stop-button');
   const temporary = () => !!document.querySelector('button[aria-label="Turn off temporary chat" i]');
-  const sidebarHidden = () => [...document.querySelectorAll('mat-sidenav,[aria-label="Side Navigation" i]')]
-    .every(el => getComputedStyle(el).visibility === 'hidden' || getComputedStyle(el).display === 'none');
+  const sidebarHidden = () => {
+    const sidebars = [...document.querySelectorAll('bard-sidenav,mat-sidenav,[aria-label="Side Navigation" i]')];
+    return sidebars.length > 0 && sidebars.every(el => {
+      const style = getComputedStyle(el);
+      return style.visibility === 'hidden' || style.display === 'none';
+    });
+  };
   if (!fresh() || !signed() || !sidebarHidden()) return { error: 'Private chat unavailable.' };
   if (!temporary()) {
     const findToggle = () => document.querySelector('button[aria-label="Turn on temporary chat" i]');
@@ -32,7 +37,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   const task = control('task');
   const useTask = selection.mode === 'task';
   const chosen = useTask ? task : control('chat');
-  const confirmed = () => useTask ? selected(control('task')) : !selected(control('task'));
+  const confirmed = () => useTask ? selected(control('task')) :
+    !selected(control('task')) && (!control('chat') || selected(control('chat')));
   if (useTask && !task) return { error: 'Task unavailable in temporary chat. Nothing sent.' };
   if (chosen && !selected(chosen)) {
     chosen.click();
@@ -61,11 +67,15 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     for (let i = 0; !modelMatches() && i < 20; i++) await wait(150);
     if (!modelMatches()) return { error: 'Model unconfirmed. Nothing sent.' };
   }
+  let checkedEffort, modeEvidence;
   if (selection.effort) {
     const picker = document.querySelector('bard-mode-switcher button');
     const level = () => document.querySelector('[role=menu] [value=thinking_level]');
-    const option = () => [...(level()?.querySelectorAll('gem-menu-item') || [])]
-      .find(el => el.innerText.trim().split(/\s+/)[0].toLowerCase() === selection.effort);
+    // Desktop menus render thinking options in a sibling overlay.
+    const option = () => [...document.querySelectorAll('[role=menu] gem-menu-item[aria-checked]')]
+      .find(el => el.getClientRects().length && !el.disabled &&
+        el.getAttribute('aria-disabled') !== 'true' &&
+        el.innerText.trim().split(/\s+/)[0].toLowerCase() === selection.effort);
     const open = async () => {
       if (!level()) { picker?.click(); await wait(500); }
       if (!option()) { level()?.click(); await wait(400); }
@@ -76,7 +86,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       await wait(500);
       await open();
     }
-    if (!selected(option())) return { error: 'Thinking level unavailable. Nothing sent.' };
+    if (option()?.getAttribute('aria-checked') !== 'true') return { error: 'Thinking level unavailable. Nothing sent.' };
+    checkedEffort = option().innerText.trim().split(/\s+/)[0].toLowerCase();
     if (level()) picker.click();
     await wait(1200);
   }
@@ -104,6 +115,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       }
       const send = document.querySelector('button[aria-label="Send message"],button.send-button');
       if (!send?.getClientRects().length || send.disabled) continue;
+      modeEvidence = useTask ? 'task' : selected(control('chat')) ? 'chat' : 'chat-inferred';
       sent = true;
       submitted = Date.now();
       send.click();
@@ -136,9 +148,13 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       previous = text;
       stableSince = Date.now();
     } else if (Date.now() - stableSince >= 800) {
+      const serviceError = /^(?:I seem to be encountering an error\. Can I try something else for you\?|I encountered an error doing what you asked\. Could you try again\?|I'm having a hard time fulfilling your request\. Can I help you with something else instead\?)$/i;
+      if (serviceError.test(text)) {
+        return { error: 'Gemini service error. No automatic retry or account switch. ' + text, code: 'GEMINI_SERVICE_ERROR' };
+      }
       const incomplete = rawCode && text.startsWith('<<<EDIT ') && !text.endsWith('<<<END>>>');
       if (!useTask && !continuation && (canResume || incomplete) && text.length < limit &&
-          Date.now() + 3000 < deadline && sidebarHidden() && signed() && users.length === 1 &&
+          Date.now() + 3000 < deadline && temporary() && sidebarHidden() && signed() && users.length === 1 &&
           replies.length === 1 && modelMatches()) {
         originalUser = users[0];
         originalReply = reply;
@@ -155,7 +171,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
           await wait(600);
           const send = document.querySelector('button[aria-label="Send message"],button.send-button');
           if (!send?.getClientRects().length || send.disabled || busy() || box.innerText.trim() !== follow ||
-              editor() !== box || location.pathname !== path || !signed() || !sidebarHidden() || !modelMatches() ||
+              editor() !== box || location.pathname !== path || !signed() || !temporary() || !sidebarHidden() || !modelMatches() ||
               !sameTurn(document.querySelectorAll('user-query'), document.querySelectorAll('model-response'))) {
             return { error: 'Conversation changed. Continuation cancelled.' };
           }
@@ -167,7 +183,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       }
       if (canResume || incomplete) return { error: 'Incomplete answer. No edits applied.' };
       return { text: text.slice(0, limit + 1), timing: {
-        model, continuations: Number(!!continuation),
+        model, effort: checkedEffort, mode: modeEvidence, continuations: Number(!!continuation),
         first: first - submitted, generation: stableSince - first, settle: Date.now() - stableSince,
       } };
     }

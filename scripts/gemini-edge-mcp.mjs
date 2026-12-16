@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 
-// One private, short-lived Edge process per task. No enumeration of browser targets.
+// One temporary tab per turn. Never enumerate browser targets.
 import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
+import { hideGeminiSidebar } from './gemini-private-page.mjs';
+import { browserPool } from './gemini-pool.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
-import { startEdge, profileFor } from './start-gemini-edge.mjs';
+import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
@@ -55,7 +57,7 @@ const TOOL = {
     properties: {
       ...controls,
       prompt: { type: 'string', minLength: 1, maxLength: 20000 },
-      timeout_ms: { type: 'integer', minimum: 1000, maximum: 300000, default: 120000 },
+      timeout_ms: { type: 'integer', minimum: 1000, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
       max_output_chars: { type: 'integer', minimum: 100, maximum: 20000, default: 2000 },
     },
     required: ['prompt'],
@@ -89,7 +91,7 @@ async function launch(signal, profile) {
       const abort = () => reject(signal.reason);
       signal.addEventListener('abort', abort, { once: true });
       child.once('error', reject);
-      child.once('exit', () => reject(new Error('Close the dedicated Edge profile before running a task.')));
+      child.once('exit', () => reject(new Error('Edge exited before connecting. Check the dedicated sign-in window or another session using this profile. Nothing sent.')));
       child.stderr.on('data', chunk => {
         tail = (tail + chunk).slice(-2048);
         const match = tail.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\da-f-]+)\s/i);
@@ -108,7 +110,8 @@ async function launch(signal, profile) {
     } finally {
       signal.removeEventListener('abort', cancel);
     }
-    return { endpoint: new URL('http://' + url.host), stop };
+    return { endpoint: new URL('http://' + url.host), stop,
+      closeTab: targetId => browser.command('Target.closeTarget', { targetId }) };
   } catch (error) {
     await stop();
     throw error;
@@ -187,38 +190,37 @@ class CdpPage {
   }
 }
 
-async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode, selection }) {
+const withBrowser = browserPool(acquireProfile, launch);
+async function runGemini(request) {
+  const { selection, signal } = request;
+  return withBrowser(profileFor(selection.account), signal, edge => runTab(edge, request));
+}
+
+async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed }) {
   const deadline = Date.now() + timeoutMs;
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
-  const edge = await launch(signal, profileFor(selection.account));
-  log('launched');
-  let page;
+  let page, target;
   const abort = () => page?.close();
   try {
-    const target = await openChat(edge.endpoint, signal);
+    signal.throwIfAborted();
+    log('browser ready');
+    target = await openChat(edge.endpoint, signal);
     signal.throwIfAborted();
     page = new CdpPage(target.webSocketDebuggerUrl);
     signal.addEventListener('abort', abort, { once: true });
+    await page.command('Page.enable');
     await page.command('Page.addScriptToEvaluateOnNewDocument', {
-      source: `if (location.origin === 'https://gemini.google.com') {
-        const observer = new MutationObserver(() => {
-          if (!document.documentElement) return;
-          observer.disconnect();
-          const style = document.createElement('style');
-          style.textContent = 'mat-sidenav, [aria-label="Side Navigation" i] { display:none!important;visibility:hidden!important }';
-          document.documentElement.append(style);
-        });
-        observer.observe(document, { childList: true });
-      }`,
+      source: `(${hideGeminiSidebar})()`,
     });
     log('before navigate');
-    await page.command('Page.navigate', { url: 'https://gemini.google.com/app' });
+    const navigation = await page.command('Page.navigate', { url: 'https://gemini.google.com/app' });
+    if (navigation.errorText) throw new Error('Gemini navigation failed. Nothing sent.');
     for (;;) {
       signal.throwIfAborted();
       const ready = await page.evaluate(`document.readyState === 'complete' && location.origin === 'https://gemini.google.com' &&
         !!document.querySelector('.ql-editor.textarea') && !!document.querySelector('a[href*="SignOutOptions"]')`);
       if (ready) break;
-      if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Open Edge with --headful and check Gemini sign-in.');
+      if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Composer unavailable. Check network, Gemini UI and profile sign-in.');
       await sleep(250);
     }
     log('ready');
@@ -226,12 +228,13 @@ async function runGemini({ prompt, timeoutMs, maxOutputChars, signal, rawCode, s
     signal.throwIfAborted();
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
+    Object.assign(observed, result.timing);
     if (METRICS_ENABLED) console.error('turn_ms', JSON.stringify(result.timing));
     return truncate(result.text, maxOutputChars);
   } finally {
     signal.removeEventListener('abort', abort);
     page?.close();
-    await edge.stop();
+    if (target) await Promise.race([edge.closeTab(target.id).catch(() => {}), sleep(1000)]);
   }
 }
 
@@ -269,11 +272,23 @@ if (staging) {
   };
 }
 const tools = root ? [scopedTool, TOOL] : [TOOL];
-let active = false;
+const background = process.env.GEMINI_ASYNC === '1';
+if (background) {
+  TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Return job ID immediately. Keep this connection open.' };
+  TOOL.inputSchema.properties.timeout_ms.maximum = 900000;
+  tools.push({ name: 'gemini_job', description: 'Same connection only. result waits up to 90s, status is immediate, cancel stops local waiting.',
+    inputSchema: { type: 'object', required: ['id', 'action'], additionalProperties: false, properties: {
+      id: { type: 'string' }, action: { type: 'string', enum: ['status', 'result', 'cancel'] },
+    } } });
+}
+const jobs = new Map();
+const active = new Map();
+const maxTurns = Math.floor(clampNumber(process.env.GEMINI_MAX_TURNS, 2, 1, 4));
+const note = text => ({ content: [{ type: 'text', text }] });
 async function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
-  if (message.method === 'notifications/cancelled' && active && active.id === message.params?.requestId) {
-    active.controller.abort(new Error('Cancelled.'));
+  if (message.method === 'notifications/cancelled') {
+    active.get(message.params?.requestId)?.abort(new Error('Cancelled.'));
   }
   if (message.id == null) return;
   if (message.method === 'ping') return reply(message.id, {});
@@ -281,30 +296,68 @@ async function handle(message) {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. Default to Neon High Chat. Keep unsupported edits local.' +
+      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. Use auto routing unless a strategy is clear. Request Task only with permission. Keep unsupported edits local.' +
         (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
   }
   if (message.method === 'tools/list') return reply(message.id, { tools });
   if (message.method !== 'tools/call') return fail(message.id, -32601, `Unsupported method: ${message.method}`);
-  if (active) return fail(message.id, -32000, 'A Gemini turn is already running. Wait for it to finish before submitting another bounded task.');
-
   const name = message.params?.name;
   if (!tools.some(tool => tool.name === name)) return fail(message.id, -32602, 'Tool unavailable.');
   const args = message.params?.arguments || {};
+  if (name === 'gemini_job') {
+    const job = jobs.get(args.id);
+    if (!job || job.id !== args.id) return fail(message.id, -32602, 'Unknown or expired job.');
+    if (args.action === 'result') {
+      if (job.waiters.size >= 4) return fail(message.id, -32000, 'Too many pending result requests.');
+      if (!job.result) await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); job.waiters.delete(done); resolve(); };
+        const timer = setTimeout(done, 90000);
+        job.waiters.add(done);
+      });
+      return reply(message.id, job.result || note('running'));
+    }
+    if (args.action === 'cancel' && !job.result) job.controller.abort(new Error('Local wait cancelled.'));
+    if (!['status','result','cancel'].includes(args.action)) return fail(message.id, -32602, 'Invalid action.');
+    return reply(message.id, note(job.result ? (job.result.isError ? 'failed' : 'complete') :
+      job.controller.signal.aborted ? 'cancelling' : 'running'));
+  }
+  if (active.has(message.id) || active.size >= maxTurns) return fail(message.id, -32000, 'Gemini concurrency limit reached. Nothing sent.');
+  if (args.background !== undefined && (!background || name !== TOOL.name || typeof args.background !== 'boolean')) {
+    return fail(message.id, -32602, 'Background requires gemini_run and GEMINI_ASYNC=1.');
+  }
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
   if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters.');
-  const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, MAX_TIMEOUT_MS);
+  const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, args.background ? 900000 : MAX_TIMEOUT_MS);
   const controller = new AbortController();
-  active = { id: message.id, controller };
+  let key = message.id;
+  active.set(key, controller);
+  let pending;
+  const finish = result => {
+    if (!pending) return reply(message.id, result);
+    pending.result = result;
+    for (const done of pending.waiters) done();
+    const id = pending.id;
+    setTimeout(() => jobs.delete(id), 600000).unref();
+  };
   const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   try {
     const selection = route(args);
+    if (args.background) {
+      if (jobs.size >= 32) throw new Error('Job retention limit reached. Wait for results to expire.');
+      pending = { id: crypto.randomUUID(), controller, waiters: new Set() };
+      jobs.set(pending.id, pending);
+      active.delete(key);
+      key = Symbol();
+      active.set(key, controller);
+      reply(message.id, note(pending.id));
+    }
+    const observed = {};
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
       timeoutMs,
-      maxOutputChars, rawCode, selection,
+      maxOutputChars, rawCode, selection, observed,
       signal: controller.signal,
     });
     if (staging && name === workspaceTool.name && args.folder === '.') {
@@ -314,18 +367,23 @@ async function handle(message) {
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
     controller.signal.throwIfAborted();
-    reply(message.id, { content: [{ type: 'text', text }] });
+    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} temporary]\n` : '';
+    finish(note(prefix + text));
   } catch (error) {
     const text = controller.signal.reason?.message ?? (error instanceof Error ? error.message : String(error));
-    reply(message.id, { isError: true, content: [{ type: 'text', text }] });
+    finish({ isError: true, ...note(text) });
   } finally {
     clearTimeout(timer);
-    active = false;
+    active.delete(key);
   }
 }
 
 if (process.argv.includes('--help')) {
-  console.error('Default: MCP stdio. --staging-root <absolute-folder>: fallback workspace. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder]: print MCP client JSON.');
+  console.error('Default: MCP stdio. --staging-root <absolute-folder>: fallback workspace. --once: read one UTF-8 prompt from stdin. --config [absolute-task-folder] or --claude-config [absolute-staging-root]: print MCP client JSON.');
+} else if (process.argv[2] === '--claude-config') {
+  const args = [fileURLToPath(import.meta.url)];
+  if (process.argv[3]) args.push('--staging-root', workspaceRoot(process.argv[3]));
+  console.log(JSON.stringify({ mcpServers: { gemini_edge: { type: 'stdio', command: process.execPath, args } } }, null, 2));
 } else if (process.argv.includes('--config')) {
   const gemini_edge = { command: process.execPath, args: [fileURLToPath(import.meta.url)] };
   const folder = process.argv[process.argv.indexOf('--config') + 1];
@@ -341,6 +399,9 @@ if (process.argv.includes('--help')) {
   else await handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: TOOL.name, arguments: { prompt } } });
 } else {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on('close', () => {
+    for (const job of jobs.values()) if (!job.result) job.controller.abort(new Error('Disconnected.'));
+  });
   input.on('line', line => {
     if (!line.trim()) return;
     recordMetrics('request', line);

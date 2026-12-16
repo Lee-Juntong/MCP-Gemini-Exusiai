@@ -2,9 +2,146 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
+import { hideGeminiSidebar } from './gemini-private-page.mjs';
+
+test('privacy style is restored after document hydration without reading chat data', t => {
+  let callback, appends = 0;
+  const style = { isConnected: false };
+  const fixtures = {
+    location: { origin: 'https://gemini.google.com' },
+    document: {
+      createElement(tag) { assert.equal(tag, 'style'); return style; },
+      querySelectorAll: () => [],
+      documentElement: { append(node) { assert.equal(node, style); node.isConnected = true; appends++; } },
+    },
+    MutationObserver: class {
+      constructor(fn) { callback = fn; }
+      observe(target, options) {
+        assert.equal(target, fixtures.document);
+        assert.deepEqual(options, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+      }
+    },
+  };
+  for (const [key, value] of Object.entries(fixtures)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  hideGeminiSidebar();
+  assert.match(style.textContent, /bard-sidenav/);
+  assert.equal(appends, 1);
+  callback();
+  assert.equal(appends, 1);
+  style.isConnected = false;
+  callback();
+  assert.equal(appends, 2);
+});
+
+test('privacy style is installed in the new document before Gemini navigation', t => {
+  let appended = 0;
+  const style = { isConnected: false };
+  const document = {
+    createElement: tag => { assert.equal(tag, 'style'); return style; },
+    querySelectorAll: () => [],
+    documentElement: { append: node => { node.isConnected = true; appended++; } },
+  };
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const oldObserver = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+  Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class {
+    constructor() {}
+    observe() {}
+  } });
+  t.after(() => {
+    oldDocument ? Object.defineProperty(globalThis, 'document', oldDocument) : delete globalThis.document;
+    oldObserver ? Object.defineProperty(globalThis, 'MutationObserver', oldObserver) : delete globalThis.MutationObserver;
+  });
+  hideGeminiSidebar();
+  assert.equal(appended, 1);
+  assert.match(style.textContent, /bard-sidenav/);
+});
+
+test('sidebar styles are forced hidden and re-hidden after Gemini changes them', t => {
+  let callback;
+  const values = new Map();
+  const priorities = new Map();
+  const sidebar = { style: {
+    getPropertyValue: key => values.get(key) || '',
+    getPropertyPriority: key => priorities.get(key) || '',
+    setProperty(key, value, priority) { values.set(key, value); priorities.set(key, priority); },
+  } };
+  const style = { isConnected: false };
+  const document = {
+    createElement: () => style,
+    querySelectorAll: selector => selector.includes('bard-sidenav') ? [sidebar] : [],
+    documentElement: { append: node => { node.isConnected = true; } },
+  };
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const oldObserver = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+  Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class {
+    constructor(fn) { callback = fn; }
+    observe() {}
+  } });
+  t.after(() => {
+    oldDocument ? Object.defineProperty(globalThis, 'document', oldDocument) : delete globalThis.document;
+    oldObserver ? Object.defineProperty(globalThis, 'MutationObserver', oldObserver) : delete globalThis.MutationObserver;
+  });
+  hideGeminiSidebar();
+  assert.equal(values.get('display'), 'none');
+  assert.equal(priorities.get('display'), 'important');
+  assert.equal(values.get('visibility'), 'hidden');
+  values.set('display', 'flex');
+  priorities.set('display', '');
+  callback();
+  assert.equal(values.get('display'), 'none');
+  assert.equal(priorities.get('display'), 'important');
+});
+
+test('thinking level is selected from a separate desktop submenu', async t => {
+  let now = 0, sends = 0, menu = false, submenu = false, effort = 'low';
+  const box = { innerText: '', focus() {}, closest: () => ({ querySelectorAll: () => [] }) };
+  const picker = { ariaLabel: 'Current Neon', click() { menu = !menu; if (!menu) submenu = false; } };
+  const level = { click() { submenu = true; } };
+  const options = ['low', 'medium', 'high'].map(name => ({
+    innerText: name + '\nDescription', getClientRects: () => [1],
+    getAttribute(key) { return key === 'aria-checked' ? String(effort === name) : null; },
+    click() { effort = name; menu = false; submenu = false; },
+  }));
+  const reply = { querySelector: q => q.includes('Continue') ? null : { innerText: '4' } };
+  const document = {
+    execCommand(cmd, ui, text) { box.innerText = text; return true; },
+    querySelectorAll(q) {
+      if (q.includes('bard-sidenav')) return [{}];
+      if (q.includes('gem-menu-item')) return submenu ? options : [];
+      return sends && ['user-query', 'model-response'].includes(q) ? [reply] : [];
+    },
+    querySelector(q) {
+      if (q.includes('SignOutOptions') || q.includes('Turn off temporary')) return {};
+      if (q.includes('ql-editor')) return box;
+      if (q.includes('bard-mode-switcher')) return picker;
+      if (q.includes('thinking_level')) return menu ? level : null;
+      if (q.includes('Send message')) return { getClientRects: () => [1], click() { sends++; box.innerText = ''; } };
+      return null;
+    },
+  };
+  for (const [key, value] of Object.entries({ document, getComputedStyle: () => ({ display: 'none' }), location: { origin: 'https://gemini.google.com', pathname: '/app' } })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
+  const result = await chatTurn('2+2', 100, 15000, false, { model: 'neon', mode: 'chat', effort: 'high' });
+  assert.equal(result.text, '4');
+  assert.equal(result.timing.effort, 'high');
+  assert.equal(result.timing.mode, 'chat-inferred');
+  assert.equal(effort, 'high');
+  assert.equal(sends, 1);
+});
 
 // This fixture deliberately has no API for reading history, titles or links.
-for (const scenario of ['missing task', 'no toggle', 'visible sidebar', 'old chat', 'draft', 'mode lost', 'mode unavailable']) {
+for (const scenario of ['missing task', 'no toggle', 'visible sidebar', 'missing sidebar', 'old chat', 'draft', 'mode lost', 'mode unavailable']) {
   test('does not send with ' + scenario, async t => {
     let temporary = ['missing task', 'draft', 'mode lost'].includes(scenario);
     const input = {
@@ -14,7 +151,7 @@ for (const scenario of ['missing task', 'no toggle', 'visible sidebar', 'old cha
       set textContent(text) { this.innerText = text; },
     };
     const document = {
-      querySelectorAll: () => [{}],
+      querySelectorAll: () => scenario === 'missing sidebar' ? [] : [{}],
       querySelector(selector) {
         if (selector.includes('SignOutOptions')) return {};
         if (selector.includes('Turn off temporary')) return temporary ? {} : null;
@@ -53,18 +190,47 @@ test('routing respects explicit choices and keeps workspace edits in chat by def
   assert.throws(() => route({prompt, mode:'bogus'}));
 });
 
-test('Neon for ordinary Chat, Carbon for complex edits and explicit Task', () => {
+test('Neon for coding regardless of file count, Carbon for explicit Task', () => {
   const prompt = 'edit';
   assert.equal(route({ prompt }).effort, 'high');
   assert.equal(route({ prompt, mode:'task' }).effort, undefined);
   assert.equal(route({ prompt, effort:'low' }).effort, 'low');
   assert.equal(route({ prompt }).model, 'neon');
-  assert.equal(route({ prompt, files: ['a','b','c'] }).model, 'carbon');
+  assert.equal(route({ prompt, files: ['a','b','c'] }).model, 'neon');
   assert.equal(route({ prompt, mode: 'task' }).model, 'carbon');
   assert.equal(route({ prompt, mode: 'task' }, {}).account, 'primary');
   assert.equal(route({ prompt, account: 'secondary' }).account, 'secondary');
   assert.equal(route({ prompt, mode: 'task', model: 'neon' }).model, 'neon');
   assert.throws(() => route({ prompt, account: '../other' }));
+});
+
+test('strategy presets and inferred workload routes agree', () => {
+  for (const [strategy, prompt, model, effort] of [
+    ['implement', 'Refactor the parser' + ' '.repeat(4100), 'neon', 'high'],
+    ['precise', 'Fix the failing unit test', 'carbon', 'medium'],
+    ['reason', 'Prove uniqueness', 'carbon', 'high'],
+    ['verify', 'Check the proof', 'carbon', 'high'],
+    ['economy', 'Bulk rename', 'neon', 'medium'],
+    ['explore', 'Explore independent approaches to proof discovery', 'carbon'],
+    ['execute', 'Test in a remote browser', 'carbon'],
+  ]) {
+    const expected = { account: 'primary', model, effort, mode: effort ? 'chat' : 'task' };
+    assert.deepEqual(route({ prompt: 'edit', strategy }, {}), expected);
+    assert.deepEqual(route({ prompt }, { GEMINI_AUTO_TASK: '1' }), expected);
+    if (!effort) assert.equal(route({ prompt }, {}).mode, 'chat');
+  }
+});
+
+test('explicit controls and account priority survive workload inference', () => {
+  const env = { GEMINI_AUTO_TASK: '1', GEMINI_TASK_ACCOUNT: 'secondary' };
+  const prompt = 'Use a remote browser';
+  assert.equal(route({ prompt }, env).account, 'secondary');
+  assert.equal(route({ prompt, account: 'primary' }, env).account, 'primary');
+  assert.equal(route({ prompt, mode: 'chat' }, env).mode, 'chat');
+  assert.equal(route({ prompt, model: 'carbon' }, {}).effort, 'medium');
+  assert.deepEqual(route({ prompt, strategy: 'explore', effort: 'low', model: 'neon' }, env),
+    { account: 'primary', mode: 'chat', model: 'neon', effort: 'low' });
+  assert.throws(() => route({ prompt, strategy: 'invalid' }), /strategy/);
 });
 
 test('secondary registration alone never routes requests to it', () => {
@@ -81,6 +247,16 @@ test('secondary registration alone never routes requests to it', () => {
   assert.throws(() => route(request, { GEMINI_NEON_ACCOUNT: 'other' }));
 });
 
+test('Hydrogen is explicit, Chat-only and has no thinking level or automatic account change', () => {
+  const env = { GEMINI_SECONDARY_PROFILE: '/second' };
+  assert.deepEqual(route({ prompt: 'edit', model: 'hydrogen' }, env), { model: 'hydrogen', account: 'primary', mode: 'chat', effort: undefined });
+  assert.equal(route({ prompt: 'edit', model: 'hydrogen', effort: 'auto' }, env).effort, undefined);
+  assert.equal(route({ prompt: 'edit', model: 'hydrogen' }, { ...env, GEMINI_HYDROGEN_ACCOUNT: 'secondary' }).account, 'secondary');
+  assert.equal(route({ prompt: 'edit' }, env).model, 'neon');
+  assert.throws(() => route({ prompt: 'edit', model: 'hydrogen', effort: 'high' }, env));
+  assert.throws(() => route({ prompt: 'edit', model: 'hydrogen', mode: 'task' }, env));
+});
+
 for (const mode of ['chat', 'task']) {
   test(mode + ' falls back to Neon before sending when Carbon is unavailable', async t => {
     let active = 'Auto', sends = 0, now = 0;
@@ -93,6 +269,7 @@ for (const mode of ['chat', 'task']) {
     const document = {
       execCommand(cmd, ui, value) { box.innerText = value; return true; },
       querySelectorAll(q) {
+        if (q.includes('bard-sidenav')) return [{}];
         if (q.includes('gem-menu-item')) return mode === 'task' ? [item('Neon')] : [item('Carbon'), item('Neon')];
         return sends && ['user-query','model-response'].includes(q) ? [reply] : [];
       },
@@ -104,7 +281,7 @@ for (const mode of ['chat', 'task']) {
         return null;
       },
     };
-    for (const [key,value] of Object.entries({document, location:{origin:'https://gemini.google.com',pathname:'/app'}})) {
+    for (const [key,value] of Object.entries({document, getComputedStyle: () => ({ display: 'none' }), location:{origin:'https://gemini.google.com',pathname:'/app'}})) {
       const old = Object.getOwnPropertyDescriptor(globalThis,key);
       Object.defineProperty(globalThis,key,{configurable:true,value});
       t.after(() => old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
@@ -113,12 +290,15 @@ for (const mode of ['chat', 'task']) {
     t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
     const result = await chatTurn('edit', 100, 15000, false, { mode, model: 'carbon' });
     assert.equal(result.timing.model, 'neon');
+    assert.equal(result.timing.mode, mode === 'task' ? 'task' : 'chat-inferred');
     assert.equal(sends, 1);
   });
 }
 
-for (const clippedAgain of [false, true]) {
-  test('incomplete edits continue only once, repeated clipping=' + clippedAgain, async t => {
+for (const scenario of [false, true, 'service-error', 'quoted-error']) {
+  test('response handling ' + scenario, async t => {
+    const clippedAgain = scenario === true;
+    const service = 'I seem to be encountering an error. Can I try something else for you?';
     const users = [], replies = [];
     let time = 0;
     const input = { innerText: '', focus() {}, dispatchEvent() {}, set textContent(s) { this.innerText = s; } };
@@ -126,15 +306,15 @@ for (const clippedAgain of [false, true]) {
       getClientRects: () => [1],
       click() {
         users.push({});
-        const text = users.length === 1 || clippedAgain ? '<<<EDIT 0 1 1>>>\nx' : '<<<EDIT 0 1 1>>>\ny\n<<<END>>>';
-        const body = { querySelectorAll: () => [], querySelector: () => ({textContent:text}) };
+        const text = scenario === 'service-error' || scenario === 'quoted-error' ? service : users.length === 1 || clippedAgain ? '<<<EDIT 0 1 1>>>\nx' : '<<<EDIT 0 1 1>>>\ny\n<<<END>>>';
+        const body = { innerText: text, querySelectorAll: () => [], querySelector: () => scenario === 'service-error' ? null : ({textContent:text}) };
         replies.push({querySelector: q => q.includes('message-content') ? body : q.includes('Good response') ? {} : null});
         input.innerText = '';
       },
     };
     const document = {
       execCommand(cmd, ui, value) { input.innerText = value; return true; },
-      querySelectorAll(q) { return q === 'user-query' ? users : q === 'model-response' ? replies : []; },
+      querySelectorAll(q) { return q.includes('bard-sidenav') ? [{}] : q === 'user-query' ? users : q === 'model-response' ? replies : []; },
       querySelector(q) {
         if (q.includes('SignOutOptions') || q.includes('Turn off temporary')) return {};
         if (q.includes('ql-editor')) return input;
@@ -142,7 +322,7 @@ for (const clippedAgain of [false, true]) {
         return null;
       },
     };
-    for (const [key,value] of Object.entries({document, location:{origin:'https://gemini.google.com',pathname:'/app'}})) {
+    for (const [key,value] of Object.entries({document, getComputedStyle: () => ({ display: 'none' }), location:{origin:'https://gemini.google.com',pathname:'/app'}})) {
       const old = Object.getOwnPropertyDescriptor(globalThis,key);
       Object.defineProperty(globalThis,key,{configurable:true,value});
       t.after(() => old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
@@ -150,6 +330,13 @@ for (const clippedAgain of [false, true]) {
     t.mock.method(Date, 'now', () => time);
     t.mock.method(globalThis, 'setTimeout', (fn, ms) => { time += ms; fn(); });
     const result = await chatTurn('edit', 200, 20000, true);
+    if (scenario === 'service-error' || scenario === 'quoted-error') {
+      assert.equal(users.length, 1);
+      assert.equal(result.code, 'GEMINI_SERVICE_ERROR');
+      assert.match(result.error, /No automatic retry or account switch/);
+      assert.equal(result.text, undefined);
+      return;
+    }
     assert.equal(users.length, 2);
     if (clippedAgain) assert.match(result.error, /Incomplete/);
     else {

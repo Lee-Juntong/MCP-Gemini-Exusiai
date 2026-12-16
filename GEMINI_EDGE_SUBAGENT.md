@@ -1,6 +1,41 @@
 # Gemini Web for local harnesses on Windows
 
-Use the shared stdio server directly from your existing harness. No additional Codex process is required. It sends the supplied prompt to Google. Keep secrets out of prompts and review the returned text. Each call uses a fresh temporary chat. Run one task at a time across clients sharing a profile.
+Use the shared stdio server directly from Codex, Antigravity or Claude Code. It sends the supplied prompt and listed workspace files to Google. Keep secrets out of prompts and review the returned text.
+
+## Concurrent turns and long proofs
+
+One MCP process accepts two concurrent turns by default. Set `GEMINI_MAX_TURNS` to 1–4. Calls on the same profile share one managed Edge process and use separate temporary tabs. Use different task folders for parallel edits. Tabs share account state and preferences. The bridge checks model and effort before sending but cannot verify internal inference settings. Use `trace: true` to see the selected model, checked effort and mode. `chat-inferred` means Temporary Chat was confirmed without a selected Chat button. Omit trace for compact responses.
+
+Separate clients normally launch separate MCP processes. One process waits up to 30 seconds for another to release the same profile, then reports busy without sending. For simultaneous Codex and Antigravity sessions, set `GEMINI_EDGE_PROFILE` to a different absolute dedicated directory in each server environment. Sign in once per directory with `node scripts/start-gemini-edge.mjs --headful --user-data-dir <directory>` and close that window. You can sign into the same account in both. No automatic account switching occurs.
+
+For serial hosts or long analysis, set `GEMINI_ASYNC=1` in the server environment and reconnect. Call `gemini_run` with `background: true` and optionally `timeout_ms: 540000` (maximum 900000). Keep the MCP connection open. Send the returned UUID as `id` to `gemini_job` with `action: "result"`. It waits up to 90 seconds. Repeat only if the result is `running`. Use `status` for an immediate check or `cancel` to stop the local wait. Cancellation cannot guarantee that remote computation stops. Results stay in memory for ten minutes, up to 32 jobs per connection. Disconnecting loses them. Background execution keeps Edge open and does not grant access to Gemini Task mode. Workspace writes remain synchronous.
+
+## Claude Code
+
+From the checkout, generate a local stdio configuration. Merge only the resulting entry into your MCP configuration. Omit the folder for prompt-only access.
+
+```powershell
+$stage = Join-Path $env:TEMP 'gemini-edge-tasks\claude'
+New-Item -ItemType Directory -Force -Path $stage | Out-Null
+node scripts/gemini-edge-mcp.mjs --claude-config $stage
+```
+
+Use a fresh child directory of the staging root for each task. Leave `GEMINI_WORKSPACE_ROOT` unset when using staging. The Claude configuration was tested through stdio discovery. A live Claude Code session was unavailable.
+
+## Live routing checks
+
+Fresh Windows CLI sessions delegated the same two-file UTF-16 truncation change and a divisibility proof with a sharpness example. Times include host startup and exclude independent checking. Token columns show whole client input and output counters, including cached input for Codex. Antigravity reports cache reads separately. They do not measure marginal MCP tokens or Gemini reasoning usage.
+
+| Client and workload | UI model and effort | Seconds | Input / output | Peak Edge MiB | Independent check |
+|---|---|---:|---:|---:|---|
+| Codex coding | Neon High | 162.47 | 94500 / 586 | 997.26 | 6 tests and 630 reference cases passed |
+| Antigravity coding | Neon High | 110.69 | 26922 / 1139 | 992.71 | 6 tests and 630 reference cases passed |
+| Codex short proof | Carbon High | 170.55 | 93575 / 665 | 1005.95 | Correct |
+| Antigravity short proof, background | Carbon High | 296.24 | 35879 / 2531 | Unmeasured | Correct |
+
+All four showed temporary mode with Chat inferred. Both proofs grouped the numbers by odd part and used the upper half of the interval for sharpness. The harder descent proof exceeded both synchronous deadlines. Antigravity also timed out twice on the short proof at its 180-second tool deadline before the background run. These are individual functional checks. No private Gemini Task run was confirmed. Two simultaneous Neon High prompts returned distinct correct responses out of order. In a separate pair one timeout left the other turn intact.
+
+Run `python scripts/benchmark-gemini.py codex short-proof` or substitute `agy`. Use `proof` for the harder problem. To reproduce the background test use the short proof prompt from the script with the background settings above.
 
 ## Who reads and edits the files?
 
@@ -58,9 +93,19 @@ Set `GEMINI_VERIFY_TESTS=1` in the server environment only for trusted tasks whe
 
 Keep short questions and small edits local. This is guidance for the host. An explicit MCP call delegates the task.
 
-- Delegated requests default to Neon High in a temporary Chat. Set `effort` to `low`, `medium` or `high`. Automatic effort also means High.
-- Automatic model selection uses Carbon High for more than two files or more than 4,000 prompt characters. Override with `model` set to `neon` or `carbon`.
-- `mode` defaults to Chat. Explicit `task` prefers Carbon and requires a confirmed private Task control. Omit effort for Task. Neither benchmark profile exposed private Task in the tested composer. There is no fallback to a saved chat.
+Both tools accept an optional `strategy`. Omit it for automatic routing. The router matches English cues in the host prompt before assembling source files. File count and length have no effect. Use a preset for ambiguous or multilingual requests.
+
+| Strategy | Workload | Default |
+|---|---|---|
+| `implement` | General coding and unmatched prompts | Neon High Chat |
+| `precise` | Acceptance criteria, detailed specs or failing tests | Carbon Medium Chat |
+| `reason`, `verify` | Derive an algorithm or check a proof | Carbon High Chat |
+| `economy` | Mechanical transformations | Neon Medium Chat |
+| `explore`, `execute` | Independent proof searches or remote execution | Carbon Task |
+
+Explicit `mode`, `model`, `effort` and `account` override defaults. Carbon Chat normally uses Medium and uses High for reasoning and verification. A fixed effort selects Chat and conflicts with explicit Task. The router never resubmits on failure.
+
+Set `GEMINI_AUTO_TASK=1` in the server environment to allow prompt-based Task selection. By default only explicit `mode: "task"` or the `explore` and `execute` presets request Task. Use these only with permission. Neither tested profile exposed a private Task control. If it is unavailable the bridge stops before sending. It never opens a saved chat. Restart each MCP connection after updating the server.
 - If the picker omits Carbon or shows it disabled, the bridge selects Neon on the same account before sending. This also applies to explicit Carbon requests. If the model cannot be confirmed the request stops. A service error after submission never triggers another model or account.
 - If Chat offers Continue generating or a structured edit ends mid-block, allow one continuation within the same deadline. For incomplete edits request the complete patch again and discard the partial reply. Never retry a service error or switch accounts automatically on failure.
 
@@ -81,6 +126,20 @@ For optional routing, set any of the following in the MCP server environment to 
 4. `GEMINI_DEFAULT_ACCOUNT` for all other calls.
 
 For example, set `GEMINI_NEON_ACCOUNT=secondary` to route Neon requests to a registered second profile. Carbon requests that fall back to Neon stay on their original profile. Restart the MCP connection after changing settings.
+
+On Windows the Edge launcher removes inherited `__COMPAT_LAYER` settings from its child environment. Antigravity can inherit `DetectorsAppHealth`, which made Edge relaunch and lose the managed debugging connection during live testing. The host environment remains unchanged.
+
+### Service-error diagnostics on December 15, 2026
+
+The bridge recognizes three observed English Gemini service-error replies and returns an MCP error. It does not retry a submitted prompt or change accounts automatically. Other error wording may require a selector update.
+
+Explicit `model="hydrogen"` is available for Chat diagnostics. Omit effort or use `effort="auto"`. It has no selectable thinking level. The default remains Neon High on the primary profile. `GEMINI_HYDROGEN_ACCOUNT` optionally configures its account route.
+
+Neon returned service-error replies in the dedicated profiles with both visible and headless Edge. The user confirmed that Neon works in regular and temporary chats in their normal Edge profile. The dedicated secondary profile also exposed Carbon despite the intended account lacking access. Its account/session remains under investigation. These observations do not establish a Gemini-wide Neon outage or a resolved root cause.
+
+With explicit Hydrogen and the account omitted, a fresh Codex CLI workspace call changed both truncation-task files and passed syntax checks, 4 generated tests and 630 independent reference checks in 65.63 seconds including verification. The matching Antigravity CLI attempt took 97.54 seconds. Its generated tests passed 3/4, so the bridge rejected the edits and wrote nothing. The unchanged task failed the independent reference check. This demonstrates working transport and protective verification in Antigravity, with coding-task success still pending. These runs used fresh CLI harnesses and provide no direct current-session marginal token or memory measurement.
+
+After the user confirmed the correct secondary account, a headless Neon High diagnostic still returned the same service-error reply in 17.39 seconds. A fresh Codex CLI call with explicit secondary Neon High returned that error in 33.80 seconds and made no changes. Its sampled peak RSS was 898.39 MiB for Edge and 66.29 MiB for the bridge. The reported host/combined totals were 1,066.08/1,817.26 MiB and include the Codex process tree. Antigravity's saved MCP registration is enabled, but its CLI process had no MCP tool in the active toolset. A retry with normal permissions discovered the configuration and then reported that the Antigravity CLI is not signed in. That run did not invoke Gemini or start Edge. Antigravity's coding retry remains pending CLI sign-in. No account routing was changed.
 
 ## Effort trials on December 15, 2026
 
@@ -188,7 +247,7 @@ To register on another computer run `codex mcp add gemini_edge -- node <absolute
 
 ## Privacy boundary
 
-The bridge starts its own browser with no startup window and a child-specific debugging port. It creates one blank target and installs a rule to hide side navigation before loading Gemini. It checks that the page is empty, the sidebar is hidden and Temporary Chat is active before sending. It reads only the resulting turn and closes the browser on success, error or timeout. It does not list existing tabs, read chat titles, open historical chats, or archive or delete existing conversations. The English UI selectors may change.
+The bridge starts its own browser with no startup window and a child-specific debugging port. It creates a blank tab per turn and installs a rule to hide side navigation before loading Gemini. It checks that the page is empty, the sidebar is hidden and Temporary Chat is active before sending. It closes the tab after the turn and the browser after the last turn. It does not list existing tabs, read chat titles, open historical chats, or archive or delete existing conversations. The English UI selectors may change.
 
 This is UI isolation. Gemini itself can still load account metadata. For strict separation use a Google account without other chats and with appropriate access. No server-side deletion or history audit is performed.
 

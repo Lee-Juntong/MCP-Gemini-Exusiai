@@ -3,6 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const args = new Set(process.argv.slice(2));
 if (import.meta.main && args.has('--help')) {
@@ -24,6 +27,17 @@ export function profileFor(account) {
   return secondary;
 }
 
+export function edgeEnvironment(env = process.env, platform = process.platform) {
+  const result = { ...env };
+  // Edge can relaunch to clear Windows compatibility settings, losing our CDP pipe.
+  if (platform === 'win32') {
+    for (const key of Object.keys(result)) {
+      if (key.toUpperCase() === '__COMPAT_LAYER') delete result[key];
+    }
+  }
+  return result;
+}
+
 function findEdge() {
   const candidates = [
     process.env.MSEDGE_PATH,
@@ -36,20 +50,47 @@ function findEdge() {
   return executable;
 }
 
-export function startEdge({ headless = true, port = 0, profile, url, managed = false } = {}) {
+function directoryFor(profile) {
   const directory = profile || process.env.GEMINI_EDGE_PROFILE || path.join(import.meta.dirname, '..', '.gemini-edge-profile');
   fs.mkdirSync(directory, { recursive: true });
+  return fs.realpathSync.native(directory);
+}
+
+// OS-owned mutex, automatically released on process exit. No profile data on the pipe.
+export async function acquireProfile(profile, signal, waitMs = 30000) {
+  const key = createHash('sha256').update(directoryFor(profile).toLowerCase()).digest('hex');
+  const address = process.platform === 'win32' ? '\\\\.\\pipe\\gemini-edge-' + key : '\0gemini-edge-' + key;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    signal.throwIfAborted();
+    const server = net.createServer(socket => socket.destroy());
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen({path: address, exclusive: true}, resolve);
+      });
+      return () => server.close();
+    } catch (error) {
+      if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+      if (Date.now() >= until) throw new Error('Dedicated Edge profile busy in another MCP session. Wait for it to finish. Nothing sent.');
+      await delay(250, undefined, { signal });
+    }
+  }
+}
+
+export function startEdge({ headless = true, port = 0, profile, url, managed = false } = {}) {
+  const directory = directoryFor(profile);
   const options = [
     `--remote-debugging-port=${port}`, `--user-data-dir=${directory}`,
     '--disable-extensions', '--disable-background-mode', '--no-first-run', '--no-default-browser-check',
     ...(headless ? [
       '--headless=new', '--disable-gpu', '--disable-background-networking',
-      '--blink-settings=imagesEnabled=false', '--window-size=640,640',
+      '--blink-settings=imagesEnabled=false', '--window-size=1280,900',
       '--disable-sync', '--mute-audio',
     ] : []),
     managed ? '--no-startup-window' : url || (headless ? 'about:blank' : 'https://gemini.google.com/app'),
   ];
-  return spawn(findEdge(), options, { stdio: managed ? ['ignore', 'ignore', 'pipe'] : 'inherit', windowsHide: headless });
+  return spawn(findEdge(), options, { env: edgeEnvironment(), stdio: managed ? ['ignore', 'ignore', 'pipe'] : 'inherit', windowsHide: headless });
 }
 
 if (import.meta.main) {

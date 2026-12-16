@@ -41,25 +41,37 @@ def sample(root, stop, peaks):
         stop.wait(.2)
 
 
+PROOF = ('Prove for positive integers a,b that if ab+1 divides a^2+b^2, '
+         'the quotient is a perfect square. Give a complete descent proof including signs and boundary cases in under 1500 characters. Use plain ASCII.')
+
+
+SHORT_PROOF = ('Prove that any n+1 distinct integers from 1 through 2n include a pair where one divides the other. '
+               'Give a sharpness example for n integers. Use plain ASCII, under 700 characters.')
+
+
 def run(host, mode):
     folder = Path(tempfile.mkdtemp(prefix='gemini-pair-'))
     print(folder, flush=True)
     for name in FILES:
         shutil.copyfile(SCRIPTS / name, folder / name)
-    tool = 'gemini_' + mode
+    tool = 'gemini_run' if mode.endswith('proof') else 'gemini_' + mode
     instruction = ('Use the gemini_edge MCP server. Call ' + tool + ' exactly once. '
                    'Edit only gemini-output.mjs and gemini-output.test.mjs in this current directory. '
                    'Do not run tests or execute generated code. If MCP fails do not edit. '
                    'On failure return only a short error. ')
     if mode == 'workspace':
         instruction += ('Use folder "." and files ["gemini-output.mjs","gemini-output.test.mjs"], '
-                        'apply true. Send the task as prompt. Do not independently read or edit. Return DONE. ')
+                        'apply true, trace true. Omit routing overrides. Send the exact task as prompt. Do not independently read or edit. Return tool output verbatim. ')
     else:
         instruction += ('Both files are provided below. Include their full text and the task in the prompt, '
                         'request a concise solution, set timeout_ms to 300000 and max_output_chars to 8000. '
                         'Do not use local file tools. Apply the suggestions in your final response as ONLY a JSON '
                         'array of two strings containing complete updated source then test text. The benchmark saves them. ')
     prompt = instruction + 'Task: ' + TASK
+    if mode in ('proof', 'short-proof'):
+        prompt = ('Call gemini_edge gemini_run exactly once with only trace true and the following exact prompt. '
+                  'Return the tool output verbatim including the UI line. Do nothing else. Prompt: ' +
+                  (PROOF if mode == 'proof' else SHORT_PROOF))
     if mode == 'run':
         prompt += ''.join('\n' + n + '\n' + (folder/n).read_text(encoding='utf8') for n in FILES)
     if host == 'codex':
@@ -107,13 +119,14 @@ def run(host, mode):
                 data['command_error'] = i.get('aggregated_output','')[:240]
             if i.get('type') == 'mcp_tool_call' and i.get('tool') == tool:
                 data['calls'] += 1
-                data['mcp'] = str(i.get('result') or i.get('error'))[:160]
+                data['mcp'] = str(i.get('result') or i.get('error'))[:2400 if mode.endswith('proof') else 240]
+                data['auto'] = not set(i.get('arguments') or {}) & {'account','mode','effort','strategy','model'}
             if i.get('type') == 'agent_message':
                 final = i['text']
         s = event.get('step_update', {})
         if s.get('tool_name') == 'call_mcp_tool' and s.get('state') == 'DONE' and tool in str(s):
             data['calls'] += 1
-            data['mcp'] = str(s['tool_info'].get('output'))[:160]
+            data['mcp'] = str(s['tool_info'].get('output'))[:2400 if mode.endswith('proof') else 240]
         if event.get('event') == 'result':
             data['usage'] = event['result'].get('usage')
             final = event['result'].get('response','')
@@ -133,7 +146,7 @@ def run(host, mode):
                 final = 'Saved host output'
         except ValueError:
             pass
-    data['message'] = final[:190]
+    data['message'] = final[:2000 if mode.endswith('proof') and not data['calls'] else 190]
     data['seconds'] = round(time.monotonic()-start, 2)
     if err and (not data['calls'] or proc.returncode):
         data['diagnostic'] = err.decode(errors='replace')[-320:]
@@ -142,6 +155,6 @@ def run(host, mode):
 
 if __name__ == '__main__':
     host, mode = sys.argv[1:]
-    if host not in ('codex', 'agy') or mode not in ('run', 'workspace'):
-        raise SystemExit('Expected codex|agy run|workspace')
+    if host not in ('codex', 'agy') or mode not in ('run', 'workspace', 'proof', 'short-proof'):
+        raise SystemExit('Expected codex|agy run|workspace|proof|short-proof')
     run(host, mode)
