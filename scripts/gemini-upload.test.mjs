@@ -65,3 +65,19 @@ test('CDP sets only approved snapshot files and waits for upload confirmation',a
  page.evaluate=async()=> 'failed';
  await assert.rejects(uploadAttachments(page,{files:['x'],names:['x']},signal),/rejected/);
 });
+
+test('document input is scoped and split ZIP labels confirm upload',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const area={innerText:'ZIP\nreview',querySelectorAll:()=>[],querySelector:()=>null};
+ const page={
+   command:async(method,args)=>{
+     if(method==='DOM.getDocument')return {root:{nodeId:1}};
+     if(method==='DOM.querySelectorAll'){
+       assert.equal(args.selector,'input-area-v2 images-files-uploader input[type=file]');
+       return {nodeIds:[2]};
+     }
+   },
+   evaluate:source=>runInNewContext(source,{document:{querySelector:q=>q==='input-area-v2'?area:null}}),
+ };
+ await uploadAttachments(page,{files:['snapshot'],names:['review.zip']},new AbortController().signal);
+});

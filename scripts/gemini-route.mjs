@@ -3,10 +3,10 @@ const strategies = ['auto', 'implement', 'precise', 'reason', 'verify', 'explore
 export const controls = {
   trace: { type: 'boolean', description: 'Include verified UI route for diagnostics.' },
   strategy: { type: 'string', enum: strategies, default: 'auto',
-    description: 'Auto by workload. implement for coding, precise for specs, reason for hard derivations, verify for proof audits, economy for routine work. explore/execute request private Task for parallel/remote work.' },
+    description: 'Auto by workload. implement for coding, precise for specs, reason for hard derivations, verify for proof audits, economy for routine work. explore/execute request saved Task for parallel/remote work.' },
   account: { type: 'string', enum: ['auto', 'primary', 'secondary'], description: 'Override account only on user request.' },
   model: { type: 'string', enum: ['auto', 'neon', 'carbon', 'hydrogen'], description: 'Override model. Carbon falls back to Neon on the same profile.' },
-  mode: { type: 'string', enum: ['auto', 'chat', 'task'], description: 'Temporary only. Task requires a private Task control.' },
+  mode: { type: 'string', enum: ['auto', 'chat', 'task'], description: 'Chat defaults to Temporary. Task uses a saved conversation with a guarded deletion request. Ask for subagents explicitly in one Task prompt.' },
   effort: { type: 'string', enum: ['auto', 'low', 'medium', 'high'], description: 'Override Chat effort except on Hydrogen.' },
 };
 

@@ -6,7 +6,7 @@ import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
-import { regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
+import { removeOwned, regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
@@ -217,7 +217,7 @@ async function runGemini(request) {
   signal.throwIfAborted();
   try {
     return await withBrowser(profileFor(request.selection.account), signal, async edge => {
-      if (!regular) return runTab(edge, { ...request, signal });
+      if (!regular || request.selection.mode === "task") return runTab(edge, { ...request, signal });
       const admit = edge.admit ??= serialQueue();
       let target, page;
       const session = () => regularSession(async token => {
@@ -277,15 +277,31 @@ async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode
       if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Composer unavailable. Check network, Gemini UI and profile sign-in.');
       await sleep(250);
     }
+    if (selection.mode === 'task') {
+      selection = {...selection, savedTask:true, finalLine:'Task complete.'};
+      prompt = 'Only after all requested work and any subagents have finished, end your final answer with a separate line saying “Task complete.” Never put that line in a progress update.\n\n' + prompt;
+      if (/\b(?:parallel reviews?|independent approaches|multiple angles)\b/i.test(prompt) && !/\bsubagents?\b/i.test(prompt)) {
+        prompt = 'Use independent subagents for the requested angles and synthesize one answer.\n\n' + prompt;
+      }
+    }
     log('ready');
-    await sleep(500);
+    await sleep(selection.savedTask ? 3500 : 500);
     signal.throwIfAborted();
     if (attachments) {
       const prepared = await page.evaluate(`(${chatTurn})('',100,${deadline},false,${JSON.stringify({...selection,prepareOnly:true})})`);
       if (!prepared?.ready) throw new Error(prepared?.error || 'Upload composer unavailable.');
+      log('route prepared');
       await uploadAttachments(page, attachments, signal);
+      log('upload confirmed');
     }
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
+    if (selection.savedTask && result?.path) {
+      observed.pendingPath = result.path;
+      const status = await page.evaluate(`(${removeOwned})(${JSON.stringify(result.path)},${JSON.stringify(prompt)},true)`).catch(() => 'unconfirmed');
+      observed.cleanup = status === 'submitted' ? 'delete-requested' : 'cleanup-unconfirmed';
+      if (status === 'submitted') delete observed.pendingPath;
+    }
+    if (selection.savedTask && !result?.path && result?.text) observed.cleanup = 'cleanup-unconfirmed';
     if (!result?.text) throw new Error(result?.error || 'No Gemini response.');
     Object.assign(observed, result.timing);
     if (METRICS_ENABLED) console.error('turn_ms', JSON.stringify(result.timing));
@@ -438,8 +454,8 @@ async function handle(message) {
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
     controller.signal.throwIfAborted();
-    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${regular ? observed.cleanup : 'temporary'}]\n` : '';
-    finish(note(prefix + text));
+    const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${observed.cleanup ?? 'temporary'}]\n` : '';
+    finish(note(prefix + text + (observed.pendingPath ? '\nCleanup unconfirmed for '+observed.pendingPath : observed.cleanup === 'cleanup-unconfirmed' ? '\nTask cleanup unconfirmed.' : '')));
   } catch (error) {
     const text = controller.signal.reason?.message ?? (error instanceof Error ? error.message : String(error));
     const warning = observed.pendingPath && !text.includes(observed.pendingPath)

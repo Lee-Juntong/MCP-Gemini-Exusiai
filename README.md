@@ -13,7 +13,7 @@ This independently maintained fork of [MCP SuperAssistant G](https://github.com/
 
 The [concurrency report](GEMINI_LAYOUT.md) includes failures and cleanup limitations. Chat uses Temporary Chat by default. Choose Task explicitly when the harness asks Gemini to coordinate subagents or several independent workstreams. Regular-chat scheduling is an opt-in compatibility mode for saved chats, with guarded deletion requests. High request limits allow queueing and do not guarantee simultaneous remote execution.
 
-**Privacy.** Gemini receives the prompt and any selected files. Keep credentials and confidential data out. Regular chats enter account history and can survive a failed cleanup. Temporary Chat is the installation default.
+**Privacy.** Gemini receives the prompt and any selected files. Keep credentials and confidential data out. Chat defaults to Temporary Chat. Task creates a saved conversation in a dedicated tab. The bridge requests deletion after checking the URL and prompt. Saved conversations can remain in history if cleanup fails.
 
 For manuscript review, use `gemini_run` with `folder` and `attachments`, then a short review instruction. Upload approved ZIP/PDF/text files instead of pasting or truncating large documents. The bridge snapshots only the listed files under the configured task root. Google receives their complete contents, including anything inside a ZIP. See [attachment setup and limits](GEMINI_EDGE_SUBAGENT.md#document-uploads).
 

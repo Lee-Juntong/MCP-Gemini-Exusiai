@@ -1,9 +1,20 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chatTurn } from './gemini-turn.mjs';
 
-export async function removeOwned(path,marker) {
+export async function removeOwned(path,marker,exact=false) {
  const wait=ms=>new Promise(r=>setTimeout(r,ms));
- const owned=()=>location.origin==='https://gemini.google.com'&&location.pathname===path&&document.querySelectorAll('user-query').length===1&&document.querySelector('user-query').textContent.includes(marker)&&!document.querySelector('button.stop-button');
+ const owned = () => {
+   if (location.origin !== 'https://gemini.google.com' || location.pathname !== path ||
+       document.querySelector('button.stop-button,button[aria-label^="Stop" i]')) return false;
+   const users = [...document.querySelectorAll('user-query')];
+   if (!exact) return users.length === 1 && document.querySelector('user-query').textContent.includes(marker);
+   // A Task can add an empty user-query placeholder before each agent update.
+   if (!users.length || users.slice(1).some(u => u.textContent.trim() ||
+       u.querySelector('.query-text-line,img,video,audio,[aria-label],button'))) return false;
+   const normalize = value => value.trim().replace(/\s+/g,' ');
+   const lines = [...users[0].querySelectorAll('.query-text-line')];
+   return lines.length > 0 && normalize(lines.map(line=>line.textContent).join(' ')) === normalize(marker);
+ };
  const one=(sel,test)=>{const a=[...document.querySelectorAll(sel)].filter(b=>!b.closest('bard-sidenav,user-query,model-response')&&b.getClientRects().length&&test(b));return a.length===1?a[0]:null};
  if(!/^\/app\/[a-z0-9]+$/i.test(path)||!marker||!owned())return 'guard';
  const menu=one('button',b=>b.ariaLabel==='Open menu for conversation actions.');

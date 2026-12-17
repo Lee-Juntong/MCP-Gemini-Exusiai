@@ -365,3 +365,34 @@ for (const scenario of [false, true, 'service-error', 'quoted-error']) {
     }
   });
 }
+
+test('serialized saved Task waits through stable progress and returns only the final answer', async () => {
+  const { runInNewContext } = await import('node:vm');
+  let now = 0, sent = false, active = false;
+  const location = { origin:'https://gemini.google.com', pathname:'/app' };
+  const box = {innerText:'', focus() {}};
+  const task = {innerText:'Task', getClientRects:()=>[1], click(){active=true;},
+    getAttribute:key=>key==='aria-pressed' ? String(active) : null};
+  const reply = innerText => ({querySelector:q=>q.includes('message-content') ? {innerText} : q.includes('Good response') ? {} : null});
+  const document = {
+    execCommand(cmd,ui,value){box.innerText=value;return true;},
+    querySelector(q){
+      if(q.includes('SignOutOptions'))return {};
+      if(q.includes('ql-editor'))return box;
+      if(q.includes('Send message'))return {getClientRects:()=>[1],click(){sent=true;location.pathname='/app/abc';}};
+      return null;
+    },
+    querySelectorAll(q){
+      if(q.includes('bard-sidenav'))return [{}];
+      if(q.includes('gem-segmented-button'))return [task];
+      if(sent && q==='user-query')return [{textContent:'read'}, {textContent:''}];
+      if(sent && q==='model-response')return [reply('Working'),...(now>10000?[reply('Done\nTask complete.')]:[])];
+      return [];
+    },
+  };
+  const result = await runInNewContext('('+chatTurn+')("read",100,30000,false,{savedTask:true,mode:"task",finalLine:"Task complete."})',
+    {document,location,getComputedStyle:()=>({display:'none'}),Date:{now:()=>now},setTimeout(fn,ms){now+=ms;fn();}});
+  assert.equal(result.text,'Done');
+  assert.equal(result.path,'/app/abc');
+  assert.equal(result.timing.mode,'task');
+});

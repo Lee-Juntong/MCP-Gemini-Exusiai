@@ -55,17 +55,18 @@ export function stageAttachments(root, folder, files, staging = false) {
 export async function uploadAttachments(page, batch, signal) {
   signal.throwIfAborted();
   const evaluate = (fn,...args) => page.evaluate('('+fn+')(...'+JSON.stringify(args)+')');
-  const selector = 'input[type=file]';
+  const selector = 'input-area-v2 images-files-uploader input[type=file]';
   let nodeId;
-  for (let attempt=0; attempt<3; attempt++) {
+  for (let attempt=0; attempt<15; attempt++) {
     const {root} = await page.command('DOM.getDocument', {});
     const result = await page.command('DOM.querySelectorAll', {nodeId:root.nodeId,selector});
     if (result.nodeIds.length === 1) { nodeId = result.nodeIds[0]; break; }
     if (result.nodeIds.length > 1) throw new Error('Ambiguous upload input. Nothing sent.');
+    if (attempt !== 8) { await sleep(300,undefined,{signal}); continue; }
     const clicked = await evaluate(() => {
       const area = document.querySelector('input-area-v2');
       const buttons = [...(area?.querySelectorAll('button') || [])].filter(b => b.getClientRects().length &&
-        /^(add files|add files and tools|open upload file menu|upload files|upload from computer|attach files)$/i.test((b.ariaLabel || b.innerText).trim()));
+        /^(upload & tools|add files|add files and tools|open upload file menu|upload files|upload from computer|attach files)$/i.test((b.ariaLabel || b.innerText).trim()));
       const menu = [...document.querySelectorAll('[role=menuitem]')].filter(b => b.getClientRects().length &&
         /^(upload files|upload from computer)$/i.test(b.innerText.trim()));
       const choices = menu.length ? menu : buttons;
@@ -76,6 +77,7 @@ export async function uploadAttachments(page, batch, signal) {
     await sleep(500,undefined,{signal});
   }
   if (!nodeId) throw new Error('Upload input unavailable. Nothing sent.');
+  signal.throwIfAborted();
   await page.command('DOM.setFileInputFiles', {nodeId,files:batch.files});
   for (let i=0;i<120;i++) {
     signal.throwIfAborted();
@@ -85,7 +87,10 @@ export async function uploadAttachments(page, batch, signal) {
       const text = area.innerText;
       if (/file type.*not supported|couldn.t upload|upload failed|file too large/i.test(text)) return 'failed';
       const selected = [...area.querySelectorAll('input[type=file]')].flatMap(input => [...input.files].map(f=>f.name));
-      const ready = names.every(name => text.includes(name)) && !area.querySelector('[role=progressbar],mat-progress-spinner');
+      const labels = [...area.querySelectorAll('button[aria-label]')].map(b => b.ariaLabel);
+      const lines = text.split(/\r?\n/).map(s=>s.trim());
+      const ready = names.every(name => lines.includes(name) || labels.some(label => label.includes(name)) ||
+        (lines.includes(name.slice(0,name.lastIndexOf('.'))) && lines.includes(name.split('.').at(-1).toUpperCase()))) && !area.querySelector('[role=progressbar],mat-progress-spinner');
       return ready ? 'ready' : selected.length ? 'uploading' : 'waiting';
     },batch.names);
     if (state === 'ready') return;

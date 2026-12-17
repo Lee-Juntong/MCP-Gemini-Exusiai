@@ -28,8 +28,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   if (!fresh() || !signed() || !sidebarHidden()) return { error: 'Private chat unavailable.' };
   // Regular chats no longer expose the old toggle in every composer revision.
   const regular = () => !temporary();
-  const correctSession = selection.marker ? regular : temporary;
-  if (selection.marker) {
+  const correctSession = (selection.marker || selection.savedTask) ? regular : temporary;
+  if (selection.marker || selection.savedTask) {
     for (let i = 0; i < 60 && !regular() && fresh(); i++) await wait(150);
     if (!regular()) return { error: 'Regular chat unavailable. Nothing sent.' };
   } else if (!temporary()) {
@@ -42,17 +42,20 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     await wait(300);
   }
   if (!correctSession() || !sidebarHidden()) return { error: 'Temporary chat or regular session unconfirmed. Nothing sent.' };
-  const input = editor();
+  let input = editor();
   if (!fresh() || !signed() || !input || input.innerText.trim() || busy()) {
     return { error: 'Expected an empty signed-in Gemini chat.' };
   }
-  const control = name => [...(input.closest?.('input-area-v2')?.querySelectorAll(
+  const control = name => [...(selection.savedTask ? document.querySelectorAll('gem-segmented-button button[aria-pressed]') : []), ...(input.closest?.('input-area-v2')?.querySelectorAll(
     'button,[role=tab],[role=radio]') || [])].find(el =>
-    el.getClientRects().length && !el.disabled && el.innerText.trim().toLowerCase() === name);
+    el.getClientRects?.().length && !el.closest?.("bard-sidenav,mat-sidenav") && !el.disabled && el.innerText.trim().toLowerCase() === name);
   const selected = el => ['aria-pressed', 'aria-selected', 'aria-checked']
     .some(key => el?.getAttribute(key) === 'true');
-  const task = control('task');
   const useTask = selection.mode === 'task';
+  if (useTask) {
+    for (let i=0; i<150 && !control('task') && fresh(); i++) await wait(150);
+  }
+  const task = control('task');
   const chosen = useTask ? task : control('chat');
   const confirmed = () => useTask ? selected(control('task')) :
     !selected(control('task')) && (!control('chat') || selected(control('chat')));
@@ -60,12 +63,12 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   if (chosen && !selected(chosen)) {
     chosen.click();
     await wait(500);
+    for (let i=0; i<30 && (!confirmed() || !editor()); i++) await wait(150);
+    input = editor();
+    if (!input) return {error:'Mode switch lost composer. Nothing sent.'};
   }
   if (!confirmed() || !correctSession() || !fresh() || !sidebarHidden()) {
     return { error: 'Private mode unconfirmed. Nothing sent.' };
-  }
-  if (useTask && /\b(?:subagents?|parallel|independent approaches|multiple angles)\b/i.test(prompt)) {
-    prompt = 'Use independent subagents to work on the requested angles in parallel, then synthesize their findings into one answer.\n\n' + prompt;
   }
   const modelPicker = () => document.querySelector('bard-mode-switcher button');
   let model = selection.model;
@@ -111,10 +114,10 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (level()) picker.click();
     await wait(1200);
   }
-  if (selection.prepareOnly) return { ready: true };
   if (!correctSession() || !confirmed() || !fresh() || editor() !== input || input.innerText.trim() || !sidebarHidden()) {
     return { error: 'Private composer changed. Nothing sent.' };
   }
+  if (selection.prepareOnly) return { ready: true };
   input.focus();
   if (prompt.includes('\n') || !document.execCommand?.('insertText', false, prompt)) {
     input.textContent = prompt;
@@ -160,11 +163,11 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
       continue;
     }
     const limitTurns = continuation === 'message' ? 2 : 1;
-    if ((route && route !== path) || users.length > limitTurns || replies.length > limitTurns ||
+    if ((route && route !== path) || (selection.savedTask ? [...users].slice(1).some(u=>u.textContent.trim()) : users.length > limitTurns || replies.length > limitTurns) ||
         (continuation && !sameTurn(users, replies))) {
       return { error: 'Gemini conversation changed.' };
     }
-    const reply = replies[limitTurns - 1];
+    const reply = replies[selection.savedTask ? replies.length - 1 : limitTurns - 1];
     const body = reply?.querySelector('message-content, .model-response-text');
     if (rawCode && body?.querySelectorAll('pre').length > 1) throw new Error('Expected one code block.');
     const code = rawCode && body?.querySelector('pre');
@@ -174,6 +177,10 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     const resume = reply?.querySelector('button[aria-label="Continue generating" i]');
     const canResume = resume?.getClientRects().length && !resume.disabled;
     stage = busy() ? 'generating' : !users.length ? 'waiting for prompt' : !text ? 'waiting for answer' : !finished && !canResume ? 'waiting for completion' : 'settling';
+    // Task progress updates can have their own feedback controls and remain stable for minutes.
+    const serviceError = /^(?:I seem to be encountering an error\. Can I try something else for you\?|I encountered an error doing what you asked\. Could you try again\?|I'm having a hard time fulfilling your request\. Can I help you with something else instead\?)$/i;
+    const complete = serviceError.test(text) || !selection.finalLine || body?.innerText?.trim().split('\n').at(-1).trim() === selection.finalLine;
+    if (!complete) stage = 'waiting for final Task response';
     if (stage !== 'settling') {
       previous = '';
       continue;
@@ -181,10 +188,9 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (text !== previous) {
       previous = text;
       stableSince = Date.now();
-    } else if (Date.now() - stableSince >= 800) {
-      const serviceError = /^(?:I seem to be encountering an error\. Can I try something else for you\?|I encountered an error doing what you asked\. Could you try again\?|I'm having a hard time fulfilling your request\. Can I help you with something else instead\?)$/i;
+    } else if (Date.now() - stableSince >= (selection.savedTask ? 5000 : 800)) {
       if (serviceError.test(text)) {
-        return { error: 'Gemini service error. No automatic retry or account switch. ' + text, code: 'GEMINI_SERVICE_ERROR' };
+        return { ...(selection.savedTask && {path:route}), error: 'Gemini service error. No automatic retry or account switch. ' + text, code: 'GEMINI_SERVICE_ERROR' };
       }
       const incomplete = rawCode && text.startsWith('<<<EDIT ') && !text.endsWith('<<<END>>>');
       if (!useTask && !continuation && (canResume || incomplete) && text.length < limit &&
@@ -216,11 +222,11 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
         continue;
       }
       if (canResume || incomplete) return { error: 'Incomplete answer. No edits applied.' };
-      return { text: text.slice(0, limit + 1), timing: {
+      return { ...(selection.savedTask && {path:route}), text: (selection.finalLine && !code ? text.slice(0,-selection.finalLine.length).trimEnd() : text).slice(0, limit + 1), timing: {
         model, effort: checkedEffort, mode: modeEvidence, continuations: Number(!!continuation),
         first: first - submitted, generation: stableSince - first, settle: Date.now() - stableSince,
       } };
     }
   }
-  return { error: 'Gemini timed out while ' + stage + '.' };
+  return { ...(selection.savedTask && {path:route}), error: 'Gemini timed out while ' + stage + '.' };
 }
