@@ -17,6 +17,8 @@ The [concurrency report](GEMINI_LAYOUT.md) includes failures and cleanup limitat
 
 For manuscript review, use `gemini_run` with `folder` and `attachments`, then a short review instruction. Upload approved ZIP/PDF/text files instead of pasting or truncating large documents. The bridge snapshots only the listed files under the configured task root. Google receives their complete contents, including anything inside a ZIP. See [attachment setup and limits](GEMINI_EDGE_SUBAGENT.md#document-uploads).
 
+For unattended Windows CLI runs, [the wake-up helper](GEMINI_EDGE_SUBAGENT.md#automatic-cli-resume) listens for a saved Task update and resumes the exact Codex or Antigravity conversation to fetch its answer. No model turn runs during the wait.
+
 ### Ask your agent to install it
 
 ```text

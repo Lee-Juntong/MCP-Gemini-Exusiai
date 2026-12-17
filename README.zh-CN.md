@@ -14,6 +14,8 @@ Chat 默认使用临时对话。Task 会在独立标签页创建保存到历史�
 
 长篇论文审阅请用 `gemini_run` 的 `folder` 和 `attachments` 上传 ZIP、PDF 或文本，并保持提示简短。不要截断论文或粘贴全文来绕过提示长度限制。仅上传任务目录下明确列出的文件，ZIP 内的全部内容也会发送给 Google。参见[上传配置与限制](GEMINI_EDGE_SUBAGENT.md#document-uploads)。
 
+Windows CLI 可使用[自动唤醒脚本](GEMINI_EDGE_SUBAGENT.md#automatic-cli-resume)。它监听 Task 完成通知，再按原会话 ID 恢复 Codex 或 Antigravity 并获取结果。等待期间无需模型轮询。
+
 ### 复制给本地智能体的安装提示
 
 ```text
