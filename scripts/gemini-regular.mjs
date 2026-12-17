@@ -87,9 +87,17 @@ export function serialQueue() {
 }
 
 export function composerReady() {
+  // This function is serialized and executed in the page context. Keep all
+  // selectors local so it never depends on module-scoped helpers.
+  const signed = !!document.querySelector(
+    'a[href*="SignOutOptions"], [aria-label*="Google Account" i], ' +
+    '[aria-label*="account" i][role="button"], [data-email]');
+  const editor = document.querySelector(
+    '.ql-editor.textarea, rich-textarea .ql-editor, ' +
+    '[contenteditable="true"][role="textbox"], textarea[aria-label*="prompt" i]');
   return location.origin === 'https://gemini.google.com' && location.pathname === '/app' &&
-    document.readyState === 'complete' && signedInEvidence() &&
-    !!composerEditor() && !document.querySelector('user-query,model-response') &&
+    document.readyState === 'complete' && signed && !!editor &&
+    !document.querySelector('user-query,model-response') &&
     !document.querySelector('button[aria-label="Turn off temporary chat" i]');
 }
 
@@ -125,7 +133,9 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
   }
 
   return async ({ signal, selection, prompt, maxOutputChars, rawCode, observed, timeoutMs, attachments, deadline = Date.now() + timeoutMs }) => {
-    const marker = 'MCP-' + crypto.randomUUID();
+    // This marker only guards ownership during cleanup. Keep it neutral in
+    // the user-visible prompt instead of exposing MCP-specific wording.
+    const marker = 'Request reference ' + crypto.randomUUID();
     let stage = 'queue';
     const wait = (ms, token) => pause(ms, undefined, { signal: token });
     async function cleanup(token) {
@@ -191,7 +201,7 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
           current = undefined;
           let result;
           try {
-            result = await evaluate(chatTurn, '[' + marker + ']\n' + prompt, maxOutputChars,
+            result = await evaluate(chatTurn, marker + '\n' + prompt, maxOutputChars,
               deadline, rawCode, { ...selection, marker });
           } catch (error) {
             admit.block();

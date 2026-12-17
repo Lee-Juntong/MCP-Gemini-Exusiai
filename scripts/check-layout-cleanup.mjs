@@ -10,7 +10,9 @@ for (const line of readFileSync(process.argv[2], 'utf8').split(/\r?\n/)) {
   const { path, marker, gone } = JSON.parse(line);
   if (gone) pending.delete(gone);
   if (!path) continue;
-  if (!/^\/app\/[a-z0-9]+$/i.test(path) || !/^MCP-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(marker))
+  if (!/^\/app\/[a-z0-9]+$/i.test(path) ||
+      !(/^Request reference [a-f0-9-]{36}$/.test(marker) ||
+        /^MCP-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(marker)))
     throw new Error('Invalid benchmark record.');
   pending.set(path, marker);
 }

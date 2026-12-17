@@ -57,6 +57,9 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   if (!confirmed() || !correctSession() || !fresh() || !sidebarHidden()) {
     return { error: 'Private mode unconfirmed. Nothing sent.' };
   }
+  if (useTask && /\b(?:subagents?|parallel|independent approaches|multiple angles)\b/i.test(prompt)) {
+    prompt = 'Use independent subagents to work on the requested angles in parallel, then synthesize their findings into one answer.\n\n' + prompt;
+  }
   const modelPicker = () => document.querySelector('bard-mode-switcher button');
   let model = selection.model;
   const modelMatches = () => !model ||
