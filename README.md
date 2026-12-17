@@ -4,7 +4,7 @@
 
 This independently maintained fork of [MCP SuperAssistant G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) lets Codex, Antigravity and Claude Code delegate work to Gemini Web through a local stdio MCP server. Upstream's browser extension lets Gemini call local tools. This fork also lets a local coding agent call Gemini. The Windows bridge runs directly with Node and Edge. You can skip the extension build.
 
-Codex, Antigravity and Claude Code can [share one headless Edge instance](GEMINI_EDGE_SUBAGENT.md#shared-edge-across-hosts) per dedicated profile. Each uses separate tabs. Reconnect all three MCP servers after upgrading.
+Codex, Antigravity and Claude Code can [share one headless Edge instance](GEMINI_EDGE_SUBAGENT.md#shared-edge-across-hosts) per dedicated profile. Each uses separate tabs. Reconnect all three MCP servers after upgrading. See the [three-host ZIP benchmark](GEMINI_EDGE_SUBAGENT.md#three-host-zip-benchmark) for memory use and completion behavior.
 
 | Added in this fork | What it does |
 |---|---|

@@ -4,7 +4,7 @@
 
 本项目是 [MCP SuperAssistant G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的独立维护分支。上游扩展让 Gemini 调用本地工具。本分支还让 Codex、Antigravity 和 Claude Code 通过本地 stdio MCP 服务器调用 Gemini 网页版。Windows 用户只需 Node 和 Edge，无需构建浏览器扩展。
 
-Codex、Antigravity 和 Claude Code 可[共享同一个无头 Edge 实例](GEMINI_EDGE_SUBAGENT.md#shared-edge-across-hosts)，各自使用独立标签页。升级后请重新连接各宿主的 MCP 服务。
+Codex、Antigravity 和 Claude Code 可[共享同一个无头 Edge 实例](GEMINI_EDGE_SUBAGENT.md#shared-edge-across-hosts)，各自使用独立标签页。升级后请重新连接各宿主的 MCP 服务。内存占用和完成通知情况见[三端并发 ZIP 测试](GEMINI_EDGE_SUBAGENT.md#three-host-zip-benchmark)。
 
 简单问题和小范围修改由本地智能体处理。复杂工作需要远程命令、大量上下文或多个子智能体时，使用一个保存到历史记录的 Gemini Task，明确分工和命令范围。默认使用主账号 Carbon，不可用时在同一账号尝试 Neon。
 

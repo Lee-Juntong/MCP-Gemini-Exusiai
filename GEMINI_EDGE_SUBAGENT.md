@@ -38,7 +38,39 @@ Three independent stdio MCP processes used separate staging roots and the same a
 
 This measures the MCP boundary. Desktop UI delivery and idle thread wake-up were outside this check. Separate disposable-profile tests verified three concurrent blank tabs, normal launcher exit, abrupt launcher exit and shutdown by the last client.
 
+### Three-host ZIP benchmark
+
+On December 17, 2026, Codex Desktop, Antigravity IDE and Claude Code used separate staging folders containing byte-identical ZIPs. Each requested one Carbon Task to extract two known values from separate files without executing the contents. All three jobs overlapped on one existing Edge process tree. At most two test hosts held browser leases in the same sample. The third submission started later because Codex initially recognized an earlier test and skipped the upload. A fresh request started the new run.
+
+| Host | First to last sampled browser activity | Peak MCP working set | Peak MCP private bytes |
+|---|---:|---:|---:|
+| Codex Desktop | 200.6 s | 64.4 MiB | 65.2 MiB |
+| Antigravity IDE | 200.3 s | 65.0 MiB | 64.0 MiB |
+| Claude Code | 205.5 s | 63.6 MiB | 65.0 MiB |
+
+The sampled spans include remote processing between browser visits. They exclude host startup and final reporting. All three hosts automatically returned the correct toolchain and title, checked against the ZIP. Each trace showed Carbon Task with deletion requested. Deletion and the number of remote subagents were not independently verified.
+
+| Host | Reported elapsed time | How the result arrived |
+|---|---:|---|
+| Codex Desktop | 226.3 s | The submitting turn completed after one pending `gemini_wait`. |
+| Antigravity IDE | ~290 s | Gemini Wait Runner sent a completion message after one background `gemini_wait`. The user confirmed both values appeared without a follow-up. |
+| Claude Code | 214.1 s | The CLI completed after one pending `gemini_job` with action `wait`. |
+
+Codex and Claude each recorded one submission, one wait and zero model-driven status checks or retries. Antigravity reported 12 seconds for submission and zero seconds for the background tool. Its displayed wall clock included about 278 seconds after submission. The host timing boundaries differ, so these figures should not be used to rank Gemini execution speed. The test did not cover reopening a closed conversation.
+
+| Windows measurement | Working set | Private bytes |
+|---|---:|---:|
+| Edge before submission, median of first 20 samples | 638.5 MiB | 491.6 MiB |
+| Shared Edge peak | 1,430.4 MiB | 1,122.6 MiB |
+| Three participating MCP processes together, peak | 192.7 MiB | 191.7 MiB |
+| Edge and three MCP processes together, peak | 1,623.0 MiB | 1,314.3 MiB |
+| Edge after collection, median over 10 seconds | 636.6 MiB | 504.6 MiB |
+
+Windows process counters were sampled approximately every 1.2 seconds. Each combined peak uses simultaneous samples. Working sets can count shared pages more than once. Private bytes measure committed memory. The totals exclude host applications, unrelated MCP processes and the sampler. An older session kept Edge open between visits, so these numbers reflect a warm browser with existing activity. No manuscript contents, job IDs or raw process logs are included.
+
 ## Desktop delivery
+
+After an upgrade, check the tools **inside the host**. A fresh connection should show `gemini_wait` and a Task-only `gemini_run`. If Antigravity still shows just three tools and `gemini_job` lacks the wait action, save your work and fully restart the IDE. In the Windows test, changing the registration and toggling it from the CLI left the existing IDE connection unchanged. Restarting the IDE refreshed the tool list.
 
 Keep straightforward tasks with the host, including changes described by a short prompt and a few files. For complex work, send one approved saved Task with context, permitted remote commands and independent roles where useful. Gemini cannot access your local shell. Treat its output as untrusted and verify changes locally.
 
