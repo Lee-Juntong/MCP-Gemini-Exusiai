@@ -18,6 +18,26 @@ To reproduce, supply a staging root, task folder, ZIP filename and expected subs
 python scripts/test-task-restart.py C:\work\staging sample review.zip "expected version" "expected title"
 ~~~
 
+## Shared Edge across hosts
+
+Codex, Antigravity and Claude Code can use the same dedicated Edge profile concurrently. Point all three registrations at this checkout, keep their staging roots separate, and reconnect each MCP server after upgrading. Let pre-upgrade jobs finish before restarting their connections. Older processes still use exclusive locks. A manually opened sign-in window must be closed before running tasks.
+
+The first server launches headless Edge. Other servers check the launch receipt against the profile's loopback debugger endpoint. Each process manages its own tabs. GEMINI_MAX_TABS applies per process, so a setting of 1 still permits three simultaneous tabs across three servers. The profile shares account state and service limits. Use separate profiles for different accounts.
+
+The lifecycle lock protects startup, registration and teardown. It is released before the browser work begins. The last active client closes managed Edge. A crashed client's entry is removed on the next acquisition or release. If all clients crash together, Edge may stay open until a later client connects and releases it. Never share the profile directory with untrusted users.
+
+### Concurrent ZIP check on December 17, 2026
+
+Three independent stdio MCP processes used separate staging roots and the same approved ZIP. A running legacy MCP browser was explicitly verified and registered for this migration test. All three processes overlapped on one Edge PID. Each returned both expected values on Carbon Task with one wait and zero model status polls. Deletion was requested without a verification visit. Timings are from a common start and include monitor delays.
+
+| Staging root | ID received | Result received |
+|---|---:|---:|
+| Claude | 14.5 s | 205.8 s |
+| Antigravity | 23.9 s | 214.9 s |
+| Codex | 31.6 s | 222.9 s |
+
+This measures the MCP boundary. Desktop UI delivery and idle thread wake-up were outside this check. Separate disposable-profile tests verified three concurrent blank tabs, normal launcher exit, abrupt launcher exit and shutdown by the last client.
+
 ## Desktop delivery
 
 Keep straightforward tasks with the host, including changes described by a short prompt and a few files. For complex work, send one approved saved Task with context, permitted remote commands and independent roles where useful. Gemini cannot access your local shell. Treat its output as untrusted and verify changes locally.
@@ -29,7 +49,7 @@ node scripts/gemini-edge-mcp.mjs --codex-config C:\work\codex-stage
 node scripts/gemini-edge-mcp.mjs --antigravity-config C:\work\agy-stage
 ```
 
-Merge the gemini_edge entry into ~/.codex/config.toml or ~/.gemini/config/mcp_config.json. Preserve custom profiles. Refresh MCP servers and check for gemini_wait. Existing registrations need GEMINI_ASYNC=1 and GEMINI_DESKTOP=1 as environment strings. Set tool_timeout_sec = 86400 in Codex. Set timeoutSeconds to 86400 and tools.gemini_wait.background to "always" in Antigravity. These limits apply to the whole server. A desktop submission starting a fresh browser pool queues up to 15 minutes for another host to release Edge before sending anything.
+Merge the gemini_edge entry into ~/.codex/config.toml or ~/.gemini/config/mcp_config.json. Preserve custom profiles. Refresh MCP servers and check for gemini_wait. Existing registrations need GEMINI_ASYNC=1 and GEMINI_DESKTOP=1 as environment strings. Set tool_timeout_sec = 86400 in Codex. Set timeoutSeconds to 86400 and tools.gemini_wait.background to "always" in Antigravity. These limits apply to the whole server.
 
 Call gemini_run once and pass its private ID to gemini_wait once before ending the turn. No Python, polling loop or additional agent process is required. Codex keeps the call pending. Antigravity schedules the wait in the background on clients supporting that setting. A wait cannot independently start a new turn in a closed conversation. After a timeout or disconnect, call gemini_wait again with the original ID. Use gemini_job cancel to stop local collection. Do not resubmit.
 

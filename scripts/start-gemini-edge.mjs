@@ -57,9 +57,9 @@ export function directoryFor(profile) {
 }
 
 // OS-owned mutex, automatically released on process exit. No profile data on the pipe.
-export async function acquireProfile(profile, signal, waitMs = 30000) {
+export async function acquireProfile(profile, signal, waitMs = 30000, namespace = 'gemini-edge-') {
   const key = createHash('sha256').update(directoryFor(profile).toLowerCase()).digest('hex');
-  const address = process.platform === 'win32' ? '\\\\.\\pipe\\gemini-edge-' + key : '\0gemini-edge-' + key;
+  const address = (process.platform === 'win32' ? '\\\\.\\pipe\\' : '\0') + namespace + key;
   const until = Date.now() + waitMs;
   for (;;) {
     signal.throwIfAborted();
@@ -91,7 +91,7 @@ export function startEdge({ headless = true, port = 0, profile, url, managed = f
     ] : []),
     managed ? '--no-startup-window' : url || (headless ? 'about:blank' : 'https://gemini.google.com/app'),
   ];
-  return spawn(findEdge(), options, { env: edgeEnvironment(), stdio: managed ? ['ignore', 'ignore', 'pipe'] : 'inherit', windowsHide: headless });
+  return spawn(findEdge(), options, { detached: managed, env: edgeEnvironment(), stdio: managed ? ['ignore', 'ignore', 'pipe'] : 'inherit', windowsHide: headless });
 }
 
 if (import.meta.main) {

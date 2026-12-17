@@ -1,8 +1,8 @@
 // One managed browser per profile in this MCP process. Each caller owns one tab.
 export function browserPool(acquire, launch, maxTabs = 2) {
   const profiles = new Map();
-  async function start(profile, signal, longQueue) {
-    const release = await acquire(profile, signal, longQueue);
+  async function start(profile, signal) {
+    const release = acquire ? await acquire(profile, signal) : () => {};
     try {
       signal.throwIfAborted();
       const edge = await launch(signal, profile);
@@ -12,11 +12,11 @@ export function browserPool(acquire, launch, maxTabs = 2) {
       throw err;
     }
   }
-  return async function withBrowser(profile, signal, run, longQueue = false) {
+  return async function withBrowser(profile, signal, run) {
     let slot = profiles.get(profile);
     if (!slot) {
       const controller = new AbortController();
-      slot = { controller, ready: start(profile, controller.signal, longQueue), count: 0, tabs: 0, queue: new Set() };
+      slot = { controller, ready: start(profile, controller.signal), count: 0, tabs: 0, queue: new Set() };
       profiles.set(profile, slot);
     }
     slot.count++;

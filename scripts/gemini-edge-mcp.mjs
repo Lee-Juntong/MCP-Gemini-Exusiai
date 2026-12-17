@@ -5,12 +5,13 @@ import { stageAttachments, uploadAttachments } from './gemini-upload.mjs';
 import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
+import { sharedBrowser } from './gemini-shared.mjs';
 import { browserPool } from './gemini-pool.mjs';
 import { signInRequired, removeOwned, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { taskMonitor } from './gemini-monitor.mjs';
 import { collectTask, fingerprint, taskAction, taskStore } from './gemini-tasks.mjs';
-import { directoryFor, startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
+import { directoryFor, startEdge, profileFor } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
@@ -119,12 +120,36 @@ async function launch(signal, profile) {
     } finally {
       signal.removeEventListener('abort', cancel);
     }
-    return { endpoint: new URL('http://' + url.host), stop,
+    return { endpoint: new URL('http://' + url.host), stop, url:url.href, pid:child.pid,
+      disconnect(){ browser.close(); child.stderr.destroy(); child.unref(); },
       closeTab: targetId => browser.command('Target.closeTarget', { targetId }) };
   } catch (error) {
     await stop();
     throw error;
   }
+}
+
+async function attach(url, signal) {
+  signal.throwIfAborted();
+  const browser = new CdpPage(url);
+  const disconnect = () => browser.close();
+  signal.addEventListener('abort',disconnect,{once:true});
+  try {
+    await browser.ready;
+    signal.throwIfAborted();
+    return {
+      endpoint:new URL('http://' + new URL(url).host), disconnect,
+      closeTab:targetId=>browser.command('Target.closeTarget',{targetId}),
+      async stop(){
+        const closed=once(browser.socket,'close').catch(()=>{});
+        await Promise.race([browser.command('Browser.close').catch(()=>{}),sleep(500)]);
+        await Promise.race([closed,sleep(2000)]);
+      },
+    };
+  } catch (error) {
+    disconnect();
+    throw error;
+  } finally { signal.removeEventListener('abort',disconnect); }
 }
 
 async function openChat(endpoint, signal) {
@@ -213,9 +238,8 @@ class CdpPage {
 
 const maxTurns = Math.floor(clampNumber(process.env.GEMINI_MAX_TURNS, 15, 1, Number.MAX_SAFE_INTEGER));
 const maxTabs = Math.floor(clampNumber(process.env.GEMINI_MAX_TABS, 2, 1, maxTurns));
-const withBrowser = browserPool((profile,signal,longQueue) =>
-  acquireProfile(profile,signal,longQueue ? 900000 : 30000), (signal, profile) =>
-  launch(AbortSignal.any([signal, AbortSignal.timeout(60000)]), profile), maxTabs);
+const withBrowser = browserPool(undefined, (signal,profile)=>
+  sharedBrowser(profile,AbortSignal.any([signal,AbortSignal.timeout(75000)]),{launch,attach}),maxTabs);
 const verification = verificationGate();
 async function runGemini(request) {
   const signal = AbortSignal.any([request.signal, verification.signal]);
@@ -225,7 +249,7 @@ async function runGemini(request) {
     // never a callback that could already have submitted the prompt.
     return await withBrowser(profileFor(request.selection.account), signal, async edge => {
       return runTab(edge, { ...request, signal });
-    }, desktop && !!request.persistTask);
+    });
   } catch (error) {
     verification.signal.throwIfAborted();
     throw error;
