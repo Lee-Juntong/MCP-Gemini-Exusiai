@@ -123,7 +123,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     input.textContent = prompt;
     input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: prompt }));
   }
-  let sent = false, submitted, first;
+  let sent = false, submitted, first, progressed = false;
+  const sendBy = Date.now() + 60000;
   let stage = 'waiting for send';
   let previous = '';
   let stableSince = 0;
@@ -131,9 +132,10 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
   const sameTurn = (users, replies) => users[0] === originalUser && replies[0] === originalReply;
 
   while (Date.now() < deadline - 1500) {
-    await wait(sent ? 300 : 100);
+    await wait(sent ? (useTask && Date.now() - submitted > 60000 ? 2000 : 300) : 100);
     if (Date.now() >= deadline) break;
     if (!sent) {
+      if (Date.now() >= sendBy) return {error:'Send control unavailable. Nothing sent.'};
       if (!modelMatches() || !confirmed() || !correctSession() || !sidebarHidden() || !fresh() || busy() || editor() !== input || input.innerText.trim().replaceAll('\r', '') !== prompt.replaceAll('\r', '')) {
         return { error: 'Gemini draft changed. Send cancelled.' };
       }
@@ -149,10 +151,21 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (path !== '/app') route ??= path;
     const users = document.querySelectorAll('user-query');
     const replies = document.querySelectorAll('model-response');
+    // Only inspect this turn. A spinner, stop button or empty shell is not progress.
+    if (!useTask && !progressed) {
+      const current = replies[continuation === 'message' ? 1 : 0];
+      const thinking = current?.querySelector('spark-thinking-indicator,model-thoughts,[class*="thinking"],[role="status"]');
+      const status = thinking?.innerText?.trim();
+      progressed = !!(current?.querySelector('message-content, .model-response-text')?.innerText?.trim() ||
+        (status && !/^(thinking|loading|working|generating)[. …]*$/i.test(status)) ||
+        current?.innerText?.split('\n').some(line => /^(considering|analyzing|analysing|examining|checking|exploring|reviewing|reasoning about)\s+\S/i.test(line.trim())));
+      if (!progressed && Date.now() - submitted >= 300000)
+        return {error:'Chat received no response or thinking update for five minutes. Already submitted.'};
+    }
     if (selection.marker) {
       if (route && route !== path || users.length > 1) return { error: 'Chat changed. Cleanup unconfirmed.' };
       if (/^\/app\/[a-z0-9]+$/i.test(path) && users.length === 1 && users[0].textContent.includes(selection.marker)) {
-        return { path, timing: { model, effort: checkedEffort, mode: modeEvidence } };
+        return { path, progressed, submitted, timing: { model, effort: checkedEffort, mode: modeEvidence } };
       }
       const owned = users.length === 1 && users[0].textContent.includes(selection.marker);
       const body = owned && replies[0]?.querySelector('message-content, .model-response-text');
@@ -216,6 +229,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
             return { error: 'Conversation changed. Continuation cancelled.' };
           }
           continuation = 'message';
+          progressed = false;
+          submitted = Date.now();
           send.click();
         }
         previous = '';

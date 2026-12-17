@@ -386,13 +386,57 @@ test('serialized saved Task waits through stable progress and returns only the f
       if(q.includes('bard-sidenav'))return [{}];
       if(q.includes('gem-segmented-button'))return [task];
       if(sent && q==='user-query')return [{textContent:'read'}, {textContent:''}];
-      if(sent && q==='model-response')return [reply('Working'),...(now>10000?[reply('Done\nTask complete.')]:[])];
+      if(sent && q==='model-response')return [reply('Working'),...(now>7200000?[reply('Done\nTask complete.')]:[])];
       return [];
     },
   };
-  const result = await runInNewContext('('+chatTurn+')("read",100,30000,false,{savedTask:true,mode:"task",finalLine:"Task complete."})',
+  const result = await runInNewContext('('+chatTurn+')("read",100,Number.MAX_SAFE_INTEGER,false,{savedTask:true,mode:"task",finalLine:"Task complete."})',
     {document,location,getComputedStyle:()=>({display:'none'}),Date:{now:()=>now},setTimeout(fn,ms){now+=ms;fn();}});
   assert.equal(result.text,'Done');
   assert.equal(result.path,'/app/abc');
   assert.equal(result.timing.mode,'task');
 });
+
+for (const scenario of ['silent', 'thinking', 'streaming', 'hard limit']) {
+  test('serialized Chat handles ' + scenario, async () => {
+    const { runInNewContext } = await import('node:vm');
+    let now = 0, sent = false;
+    const box = {innerText:'', focus() {}};
+    const reply = {
+      querySelector(q) {
+        if (q.includes('spark-thinking')) return {innerText:scenario === 'silent' ? 'Thinking…' :
+          scenario !== 'streaming' && now < 10000 ? 'Considering the graph structure' : ''};
+        if (q.includes('message-content')) return {innerText:now > 3600000 ? 'answer' :
+          scenario === 'streaming' && now < 10000 ? 'partial' : ''};
+        if (q.includes('Good response') && now > 3600000) return {};
+        return null;
+      }
+    };
+    const document = {
+      execCommand(cmd,ui,value){box.innerText=value;return true;},
+      querySelector(q) {
+        if(q.includes('SignOutOptions') || q.includes('Turn off temporary'))return {};
+        if(q.includes('ql-editor'))return box;
+        if(q.includes('Send message'))return {getClientRects:()=>[1],click(){sent=true;}};
+        if(q.includes('Stop') && sent && now <= 3600000)return {};
+        return null;
+      },
+      querySelectorAll(q){
+        if(q.includes('bard-sidenav'))return [{}];
+        if(sent && q==='user-query')return [{}];
+        if(sent && q==='model-response')return [reply];
+        return [];
+      },
+    };
+    const deadline = scenario === 'hard limit' ? 60000 : Number.MAX_SAFE_INTEGER;
+    const result = await runInNewContext('('+chatTurn+')("read",100,deadline)',{
+      document,deadline,location:{origin:'https://gemini.google.com',pathname:'/app'},
+      getComputedStyle:()=>({display:'none'}),Date:{now:()=>now},setTimeout(fn,ms){now+=ms;fn();}
+    });
+    if (scenario === 'silent') {
+      assert.match(result.error,/five minutes/);
+      assert.equal(now,300100);
+    } else if (scenario === 'hard limit') assert.match(result.error,/timed out/);
+    else assert.equal(result.text,'answer');
+  });
+}

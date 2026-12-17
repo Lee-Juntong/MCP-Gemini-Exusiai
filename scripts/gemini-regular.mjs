@@ -39,10 +39,17 @@ function readOwned(path, marker, raw, limit) {
   if (!users.length) return;
   if (users.length !== 1 || !users[0].textContent.includes(marker)) return {error:'Conversation changed'};
   const responses = document.querySelectorAll('model-response');
-  if (responses.length !== 1 || document.querySelector('button.stop-button,button[aria-label^="Stop" i]')) return;
+  if (responses.length !== 1) return;
   const reply = responses[0];
-  if (!reply.querySelector('button[aria-label="Good response"],button[aria-label="Redo"],button[aria-label="Bad response"]')) return;
   const body = reply.querySelector('message-content,.model-response-text');
+  if (document.querySelector('button.stop-button,button[aria-label^="Stop" i]') ||
+      !reply.querySelector('button[aria-label="Good response"],button[aria-label="Redo"],button[aria-label="Bad response"]')) {
+    const status = reply.querySelector('spark-thinking-indicator,model-thoughts,[class*="thinking"],[role="status"]')?.innerText?.trim();
+    if (body?.innerText?.trim() || (status && !/^(thinking|loading|working|generating)[. …]*$/i.test(status)) ||
+        reply.innerText?.split('\n').some(line=>/^(considering|analyzing|analysing|examining|checking|exploring|reviewing|reasoning about)\s+\S/i.test(line.trim())))
+      return {progressed:true};
+    return;
+  }
   if (raw && body?.querySelectorAll('pre').length > 1) return {error:'Expected one code block.'};
   const text = (raw && body?.querySelector('pre')?.textContent || body?.innerText)?.trim();
   if (text) return {text:text.slice(0,limit+1)};
@@ -95,6 +102,16 @@ export function serialQueue() {
   });
   queue.block = () => { blocked = new Error('Previous chat URL unconfirmed. Reconnect after checking cleanup. Nothing sent.'); };
   return queue;
+}
+
+// Evaluated only on a failed preflight. Never inspect credentials or account names.
+export function signInRequired() {
+  if (location.origin === 'https://accounts.google.com')
+    return /^\/(?:v\d+\/)?(?:signin|ServiceLogin)(?:\/|$)/i.test(location.pathname);
+  if (location.origin !== 'https://gemini.google.com' || document.readyState !== 'complete' ||
+      document.querySelector('a[href*="SignOutOptions"],[aria-label*="Google Account" i]')) return false;
+  return [...document.querySelectorAll('a[href^="https://accounts.google.com/"]')].some(link =>
+    link.getClientRects().length && /^sign in$/i.test(link.innerText.trim()));
 }
 
 export function composerReady() {
@@ -191,7 +208,7 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
       }
       throw new Error('Deletion could not be verified.');
     }
-    let path;
+    let path, silentUntil;
     try {
       await admit(signal, () => visit(signal, async () => {
         stage = 'composer';
@@ -223,11 +240,13 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
             throw new Error(result?.error || 'Chat URL unavailable. Cleanup unconfirmed.');
           }
           current = path = observed.pendingPath = result.path;
+          silentUntil = result.progressed ? Infinity : (result.submitted ?? Date.now()) + 300000;
           audit({ path, marker });
           Object.assign(observed, result.timing);
           return;
         }
-        throw new Error('Regular composer unavailable. Nothing sent.');
+        if (await evaluate(signInRequired)) throw new Error('Google sign-in required in the dedicated profile. Nothing sent.');
+        throw new Error('Regular composer unavailable. No sign-in prompt confirmed. Nothing sent.');
       }));
 
       stage = 'collect';
@@ -238,7 +257,11 @@ export function regularSession(open, { admit = serialQueue(), stop, pause = slee
         for (;;) {
           await wait(500, signal);
           const result = await evaluate(readOwned, path, marker, rawCode, maxOutputChars);
-          if (!result) continue;
+          if (result?.progressed) silentUntil = Infinity;
+          if (!result || result.progressed) {
+            if (Date.now() >= silentUntil) throw new Error('Chat received no response or thinking update for five minutes. Already submitted.');
+            continue;
+          }
           if (result.error === 'Conversation changed') throw new Error(result.error);
           await cleanup(AbortSignal.any([AbortSignal.timeout(90000), ...(stop ? [stop] : [])]));
           stage = 'answer';

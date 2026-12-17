@@ -84,9 +84,13 @@ test('a second process cannot open a locked profile, then can acquire after rele
   assert.equal(attempt().status, 0);
 });
 
-test('background job can be cancelled while queued without launching Edge', async t => {
+for (const kind of ['explicit background', 'automatic Task', 'slow Chat']) {
+test(kind + ' can be cancelled while queued without launching Edge', async t => {
   const release = await acquireProfile('.', AbortSignal.timeout(3000));
-  const child = spawn(process.execPath, [server], { env: { ...process.env, GEMINI_EDGE_PROFILE: process.cwd(),
+  // Accelerate just the 90s handoff, keeping the real stdio and profile lock.
+  const preload = 'const timer=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===90000?20:ms,...args)';
+  const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), server], { env: { ...process.env, GEMINI_EDGE_PROFILE: process.cwd(),
+    GEMINI_TASK_ACCOUNT: 'primary',
     GEMINI_DEFAULT_ACCOUNT: 'primary', GEMINI_NEON_ACCOUNT: 'primary', GEMINI_ASYNC: '1' } });
   t.after(() => { child.kill(); release(); });
   const lines = createInterface({ input: child.stdout });
@@ -96,7 +100,8 @@ test('background job can be cancelled while queued without launching Edge', asyn
     child.stdin.write(JSON.stringify({ jsonrpc:'2.0', id: ++seq, method:'tools/call', params:{name,arguments:args} }) + '\n');
     return JSON.parse((await response)[0]);
   }
-  const start = await call('gemini_run', {prompt:'test',background:true});
+  const options = kind === 'explicit background' ? {background:true} : kind === 'automatic Task' ? {mode:'task'} : {};
+  const start = await call('gemini_run', {prompt:'test',...options});
   const id = start.result.content[0].text;
   assert.match(id, /^[a-f0-9-]{36}$/);
   assert.equal((await call('gemini_job',{id,action:'status'})).result.content[0].text,'running');
@@ -104,6 +109,8 @@ test('background job can be cancelled while queued without launching Edge', asyn
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal((await call('gemini_job',{id,action:'result'})).result.isError,true);
 });
+
+}
 
 test('Edge drops inherited Windows compatibility settings without changing host environment', () => {
   const env = { __COMPAT_LAYER: 'DetectorsAppHealth', __compat_layer: 'RunAsInvoker', PATH: '/bin', GEMINI_DEFAULT_ACCOUNT: 'primary' };
@@ -189,6 +196,10 @@ test('scoped clients get workspace-first routing and preview defaults', () => {
       assert.equal(tool.inputSchema.properties.strategy.default, 'auto');
       assert.deepEqual(tool.inputSchema.properties.strategy.enum,
         ['auto', 'implement', 'precise', 'reason', 'verify', 'explore', 'execute', 'economy']);
+    }
+    for (const tool of [inline, workspace]) {
+      assert.equal(tool.inputSchema.properties.timeout_ms.default, undefined);
+      assert.ok(tool.inputSchema.properties.timeout_ms.maximum >= 7200000);
     }
     assert.equal(workspace.name, 'gemini_workspace');
     assert.equal(workspace.inputSchema.properties.apply.default, false);

@@ -6,7 +6,7 @@ import { controls, route } from './gemini-route.mjs';
 import { chatTurn } from './gemini-turn.mjs';
 import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
-import { removeOwned, regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
+import { signInRequired, removeOwned, regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
 import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
@@ -15,8 +15,9 @@ import readline from 'node:readline';
 import { truncate } from './gemini-output.mjs';
 export { truncate };
 
-const DEFAULT_TIMEOUT_MS = 300_000;
-const MAX_TIMEOUT_MS = 300_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const timeoutOption = { type: 'integer', minimum: 1000, maximum: MAX_TIMEOUT_MS,
+  description: 'Optional hard limit including queue time. Omit for unlimited Task or Chat with five minutes to first visible progress.' };
 const DEFAULT_MAX_OUTPUT_CHARS = 2_000;
 const MAX_OUTPUT_CHARS = 20_000;
 const METRICS_ENABLED = process.env.GEMINI_EDGE_METRICS === '1';
@@ -61,7 +62,7 @@ const TOOL = {
       prompt: { type: 'string', minLength: 1, maxLength: 20000 },
       folder: { type:'string', description:'Task subfolder under the configured workspace or staging root. Required with attachments.' },
       attachments: { type:'array', minItems:1, maxItems:10, uniqueItems:true, items:{type:'string'}, description:'Approved relative file paths to upload to Gemini. Supports ZIP/PDF and research text. Sends entire files to Google. No local edits. Requires folder and configured root.' },
-      timeout_ms: { type: 'integer', minimum: 1000, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
+      timeout_ms: timeoutOption,
       max_output_chars: { type: 'integer', minimum: 100, maximum: 20000, default: 2000 },
     },
     required: ['prompt'],
@@ -85,7 +86,9 @@ async function launch(signal, profile) {
       await Promise.race([browser.command('Browser.close').catch(() => {}), sleep(500)]);
       browser.close();
     }
-    await Promise.race([exit, sleep(1200)]);
+    // Let Edge flush its persistent profile before falling back to termination.
+    const grace = AbortSignal.timeout(10000);
+    await Promise.race([exit, new Promise(resolve => grace.addEventListener('abort', resolve, {once:true}))]);
     if (child.exitCode === null && child.pid) child.kill();
   };
   try {
@@ -210,7 +213,8 @@ const maxTurns = Math.floor(clampNumber(process.env.GEMINI_MAX_TURNS, 15, 1, Num
 const maxTabs = Math.floor(clampNumber(process.env.GEMINI_MAX_TABS, 2, 1, maxTurns));
 const regular = process.env.GEMINI_CHAT_POLICY === 'delete';
 const multi = regular && process.env.GEMINI_REGULAR_LAYOUT === 'multi';
-const withBrowser = browserPool(acquireProfile, launch, regular && !multi ? maxTurns : maxTabs);
+const withBrowser = browserPool(acquireProfile, (signal, profile) =>
+  launch(AbortSignal.any([signal, AbortSignal.timeout(60000)]), profile), regular && !multi ? maxTurns : maxTabs);
 const verification = verificationGate();
 async function runGemini(request) {
   const signal = AbortSignal.any([request.signal, verification.signal]);
@@ -247,9 +251,9 @@ async function runGemini(request) {
   }
 }
 
-async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode, selection, observed, attachments }) {
-  const deadline = Date.now() + timeoutMs;
-  const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - deadline + timeoutMs, msg); };
+async function runTab(edge, { prompt, deadline, maxOutputChars, signal, rawCode, selection, observed, attachments }) {
+  const started = Date.now();
+  const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - started, msg); };
   let page, target;
   const abort = () => page?.close();
   try {
@@ -274,7 +278,11 @@ async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode
         return document.readyState === 'complete' && location.origin === 'https://gemini.google.com' && signed && editor;
       })()`);
       if (ready) break;
-      if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Composer unavailable. Check network, Gemini UI and profile sign-in.');
+      if (Date.now() > started + 60000) {
+        if (await page.evaluate(`(${signInRequired})()`))
+          throw new Error('Google sign-in required in the dedicated profile. Nothing sent.');
+        throw new Error('Composer unavailable. No sign-in prompt confirmed. Check network or Gemini UI. Nothing sent.');
+      }
       await sleep(250);
     }
     if (selection.mode === 'task') {
@@ -295,8 +303,8 @@ async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode
       log('upload confirmed');
     }
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
-    if (selection.savedTask && result?.path) {
-      observed.pendingPath = result.path;
+    if (selection.savedTask && result?.path) observed.pendingPath = result.path;
+    if (selection.savedTask && result?.path && result.text) {
       const status = await page.evaluate(`(${removeOwned})(${JSON.stringify(result.path)},${JSON.stringify(prompt)},true)`).catch(() => 'unconfirmed');
       observed.cleanup = status === 'submitted' ? 'delete-requested' : 'cleanup-unconfirmed';
       if (status === 'submitted') delete observed.pendingPath;
@@ -346,23 +354,23 @@ if (staging) {
     description: 'Fresh task subfolder under ' + staging + '. Stage approved copies here and review before copying back.',
   };
 }
+scopedTool.inputSchema.properties.timeout_ms = timeoutOption;
 const tools = root ? [scopedTool, TOOL] : [TOOL];
 if (regular) {
   for (const tool of tools) {
-    tool.inputSchema.properties.timeout_ms.maximum = 900000;
     tool.inputSchema.properties.mode = { ...controls.mode, description:
       'Regular chat saved in history until cleanup. Task requires a visible Task control. Cleanup can fail.' };
   }
 }
-const background = process.env.GEMINI_ASYNC === '1';
+const background = process.env.GEMINI_ASYNC === '1' && !process.argv.includes('--once');
 if (background) {
-  TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Return job ID immediately. Keep this connection open.' };
-  TOOL.inputSchema.properties.timeout_ms.maximum = 900000;
+  TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Recommended for long calls. Task defaults to a job ID. Chat returns a job ID after 90s unless explicitly false. Keep this connection open.' };
   tools.push({ name: 'gemini_job', description: 'Same connection only. result waits up to 90s, status is immediate, cancel stops local waiting.',
     inputSchema: { type: 'object', required: ['id', 'action'], additionalProperties: false, properties: {
       id: { type: 'string' }, action: { type: 'string', enum: ['status', 'result', 'cancel'] },
     } } });
 }
+let inputClosed = false;
 const jobs = new Map();
 const active = new Map();
 const note = text => ({ content: [{ type: 'text', text }] });
@@ -377,7 +385,7 @@ async function handle(message) {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. For long-document review, use gemini_run folder and attachments with approved staged ZIP/PDF/text files. Keep prompts short, never paste oversized files or route uploads through the editing tool. Use auto routing unless a strategy is clear. Request Task only with permission. Keep unsupported edits local.' +
+      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. For long-document review, use gemini_run folder and attachments with approved staged ZIP/PDF/text files. Keep prompts short, never paste oversized files or route uploads through the editing tool. Use auto routing unless a strategy is clear. Request Task only with permission. When gemini_run returns a job ID, call gemini_job result until complete. Keep unsupported edits local.' +
         (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
@@ -410,20 +418,33 @@ async function handle(message) {
   }
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
   if (!prompt || prompt.length > 20000) return fail(message.id, -32602, 'Expected a prompt of 1 to 20000 characters. For long documents, stage approved files and use gemini_run folder and attachments.');
-  const timeoutMs = clampNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, 1_000, args.background || regular ? 900000 : MAX_TIMEOUT_MS);
+  const timeoutMs = args.timeout_ms;
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > MAX_TIMEOUT_MS))
+    return fail(message.id, -32602, 'Invalid timeout_ms. Omit it for automatic timing.');
   const controller = new AbortController();
   let key = message.id;
   active.set(key, controller);
-  let pending;
+  let pending, handoff;
+  const detach = () => {
+    pending.detached = true;
+    active.delete(key);
+    key = Symbol();
+    active.set(key, controller);
+    reply(message.id, note(pending.id));
+  };
   const finish = result => {
-    if (!pending) return reply(message.id, result);
+    if (!pending?.detached) {
+      clearTimeout(handoff);
+      if (pending) jobs.delete(pending.id);
+      return reply(message.id, result);
+    }
     pending.result = result;
     for (const done of pending.waiters) done();
     const id = pending.id;
     setTimeout(() => jobs.delete(id), 600000).unref();
   };
-  const deadline = Date.now() + timeoutMs;
-  const timer = setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
+  const deadline = timeoutMs === undefined ? Number.MAX_SAFE_INTEGER : Date.now() + timeoutMs;
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   const observed = {};
   let attachments;
   try {
@@ -432,14 +453,14 @@ async function handle(message) {
       if (name !== TOOL.name) throw new Error('Attachments are available on gemini_run only.');
       attachments = stageAttachments(root, args.folder, args.attachments, !!staging);
     }
-    if (args.background) {
+    if (background && name === TOOL.name && args.background !== false) {
       if (jobs.size >= 32) throw new Error('Job retention limit reached. Wait for results to expire.');
       pending = { id: crypto.randomUUID(), controller, waiters: new Set() };
       jobs.set(pending.id, pending);
-      active.delete(key);
-      key = Symbol();
-      active.set(key, controller);
-      reply(message.id, note(pending.id));
+      if (args.background || selection.mode === 'task') detach();
+      else handoff = setTimeout(() => {
+        if (!inputClosed && !controller.signal.aborted) detach();
+      }, 90_000);
     }
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
@@ -509,7 +530,8 @@ if (!import.meta.main) {
 } else {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('close', () => {
-    for (const job of jobs.values()) if (!job.result) job.controller.abort(new Error('Disconnected.'));
+    inputClosed = true;
+    for (const job of jobs.values()) if (job.detached && !job.result) job.controller.abort(new Error('Disconnected.'));
   });
   input.on('line', line => {
     if (!line.trim()) return;

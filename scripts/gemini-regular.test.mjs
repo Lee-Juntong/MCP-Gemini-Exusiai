@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { composerEditor, composerReady, regularSession, serialQueue, signedInEvidence, verificationGate } from './gemini-regular.mjs';
+import { signInRequired, composerEditor, composerReady, regularSession, serialQueue, signedInEvidence, verificationGate } from './gemini-regular.mjs';
 
 const request = (i, signal = new AbortController().signal) =>
   ({ prompt: String(i), signal, observed: {}, timeoutMs: 900000, selection: {} });
@@ -195,3 +195,15 @@ for (const multi of [false, true]) {
     if (multi) assert.equal(urls.length, jobs.length);
   });
 }
+
+test('missing composer alone does not request another login', async () => {
+  const {runInNewContext} = await import('node:vm');
+  const check = (origin, pathname, visible=false) => runInNewContext('('+signInRequired+')()', {
+    location:{origin,pathname}, document:{readyState:'complete',querySelector:()=>null,
+      querySelectorAll:()=>[{innerText:'Sign in',getClientRects:()=>visible?[1]:[]}]}
+  });
+  assert.equal(check('https://gemini.google.com','/app'),false);
+  assert.equal(check('https://gemini.google.com','/app',true),true);
+  assert.equal(check('https://accounts.google.com','/v3/signin/identifier'),true);
+  assert.equal(check('https://accounts.google.com.example','/signin'),false);
+});
