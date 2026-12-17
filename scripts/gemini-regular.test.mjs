@@ -29,6 +29,12 @@ test('current Gemini account markup is accepted without the legacy temporary-cha
   assert.equal(composerReady(), true);
 });
 
+test('serialized composer readiness has no external helper dependencies', () => {
+  const source = composerReady.toString();
+  assert.doesNotMatch(source, /signedInEvidence|composerEditor/);
+  assert.match(source, /Google Account/);
+});
+
 function fakeBrowser({ stale = false, response, delayedComposer = false } = {}) {
   const urls = [], chats = new Map(), polls = new Map();
   let submitting = false;

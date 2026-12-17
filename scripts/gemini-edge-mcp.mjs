@@ -268,8 +268,11 @@ async function runTab(edge, { prompt, timeoutMs, maxOutputChars, signal, rawCode
     if (navigation.errorText) throw new Error('Gemini navigation failed. Nothing sent.');
     for (;;) {
       signal.throwIfAborted();
-      const ready = await page.evaluate(`document.readyState === 'complete' && location.origin === 'https://gemini.google.com' &&
-        !!document.querySelector('.ql-editor.textarea') && !!document.querySelector('a[href*="SignOutOptions"]')`);
+      const ready = await page.evaluate(`(() => {
+        const signed = !!document.querySelector('a[href*="SignOutOptions"], [aria-label*="Google Account" i], [aria-label*="account" i][role="button"], [data-email]');
+        const editor = !!document.querySelector('.ql-editor.textarea, rich-textarea .ql-editor, [contenteditable="true"][role="textbox"], textarea[aria-label*="prompt" i]');
+        return document.readyState === 'complete' && location.origin === 'https://gemini.google.com' && signed && editor;
+      })()`);
       if (ready) break;
       if (Date.now() > deadline - timeoutMs + 60000) throw new Error('Composer unavailable. Check network, Gemini UI and profile sign-in.');
       await sleep(250);

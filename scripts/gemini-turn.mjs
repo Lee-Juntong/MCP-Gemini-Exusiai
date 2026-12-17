@@ -10,7 +10,14 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     'a[href*="SignOutOptions"], [aria-label*="Google Account" i], ' +
     '[aria-label*="account" i][role="button"], [data-email]');
   const busy = () => !!document.querySelector('button[aria-label^="Stop" i], button.stop-button');
-  const temporary = () => !!document.querySelector('button[aria-label="Turn off temporary chat" i]');
+  const temporary = () => !!document.querySelector(
+    'button[aria-label="Turn off temporary chat" i], ' +
+    '[aria-label*="temporary chat" i][aria-pressed="true"], ' +
+    '[role="switch"][aria-label*="temporary" i][aria-checked="true"]');
+  const temporaryToggle = () => document.querySelector(
+    'button[aria-label="Turn on temporary chat" i], ' +
+    '[aria-label*="temporary chat" i][aria-pressed="false"], ' +
+    '[role="switch"][aria-label*="temporary" i][aria-checked="false"]');
   const sidebarHidden = () => {
     const sidebars = [...document.querySelectorAll('bard-sidenav,mat-sidenav,[aria-label="Side Navigation" i]')];
     return sidebars.length > 0 && sidebars.every(el => {
@@ -26,7 +33,7 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     for (let i = 0; i < 60 && !regular() && fresh(); i++) await wait(150);
     if (!regular()) return { error: 'Regular chat unavailable. Nothing sent.' };
   } else if (!temporary()) {
-    const findToggle = () => document.querySelector('button[aria-label="Turn on temporary chat" i]');
+    const findToggle = () => temporaryToggle();
     for (let i = 0; i < 25 && !findToggle() && fresh(); i++) await wait(150);
     const toggle = findToggle();
     if (!toggle || !fresh() || !sidebarHidden()) return { error: 'Temporary chat unavailable. Nothing sent.' };
