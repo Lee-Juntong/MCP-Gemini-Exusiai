@@ -83,7 +83,22 @@ node scripts/gemini-edge-mcp.mjs --antigravity-config C:\work\agy-stage
 
 Merge the gemini_edge entry into ~/.codex/config.toml or ~/.gemini/config/mcp_config.json. Preserve custom profiles. Refresh MCP servers and check for gemini_wait. Existing registrations need GEMINI_ASYNC=1 and GEMINI_DESKTOP=1 as environment strings. Set tool_timeout_sec = 86400 in Codex. Set timeoutSeconds to 86400 and tools.gemini_wait.background to "always" in Antigravity. These limits apply to the whole server.
 
-Call gemini_run once and pass its private ID to gemini_wait once before ending the turn. No Python, polling loop or additional agent process is required. Codex keeps the call pending. Antigravity schedules the wait in the background on clients supporting that setting. A wait cannot independently start a new turn in a closed conversation. After a timeout or disconnect, call gemini_wait again with the original ID. Use gemini_job cancel to stop local collection. Do not resubmit.
+### Background notifications
+
+Send one approved Task, keep the returned ID private and continue unrelated work. After a disconnect, reattach to the same ID. Never resubmit to recover a result. No Python supervisor is needed.
+
+- **Codex Desktop** uses `GEMINI_DELIVERY=codex` in the generated MCP environment. Add it to older desktop registrations and reconnect. The server instructs compatible agents to start one `gemini_wait` in a yielding execution cell, keep the answer in session storage and notify the active turn. The agent can run other tools and join the cell before finishing. This depends on the host exposing `yield_control` and `notify`. On other builds, do independent work after submission and wait once when ready. An ended Codex turn cannot be restarted by this mechanism.
+- **Antigravity** schedules `gemini_wait` in the background using the per-tool setting above.
+- **Claude Code** uses `GEMINI_DELIVERY=claude` in the generated MCP environment. Call `gemini_job` with action `wait` once. Claude can background the call and deliver a notification after the foreground response. Keep the session open. See [Claude setup](#claude-code).
+
+#### Concurrent work test on December 17, 2026
+
+Both agents ran all five local monitor tests successfully while the same ZIP review was pending. Each fresh successful run used one Carbon Task submission, one MCP wait and zero model status polls. Both returned the correct toolchain and title. These timings describe single runs with different measurement boundaries.
+
+| Host | Observed delivery |
+|---|---|
+| Codex Desktop | Local tests finished by 29 s. The notification arrived during the join, with 217.7 s total elapsed. A separate cached-result check confirmed the notice appeared before the join after an independent foreground command returned. |
+| Claude Code 2.1.348 | The wait moved to the background at 48 s. Claude ran tests and returned a foreground response. A native task notification arrived at 213 s and Claude automatically reported the result. |
 
 ## Recovering a saved Task
 
@@ -139,6 +154,16 @@ claude mcp get gemini_edge
 ```
 
 Use a fresh staging subfolder for each Task. The generated configuration enables async collection and one tab per profile.
+
+For interactive use, start Claude normally. To shorten the delay before Claude backgrounds MCP calls, set `$env:CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS='25000'` in that PowerShell session before launching Claude. This applies to all eligible MCP tools in the session, including slow submissions. Wait for the actual submission ID before starting collection. The server cannot set its parent process environment.
+
+For a single unattended prompt, plain `claude -p` exited after the first response in testing. The included Node launcher keeps one Claude session open until its native background tasks have reported and Claude has returned a final answer. It sets a 25-second threshold unless overridden. Use it from the project where the server is registered. Pass any Claude options before `--prompt`. The launcher forwards your normal permissions and does not grant tool access.
+
+```powershell
+node scripts/claude-gemini.mjs --prompt "Review the approved sample/review.zip via gemini_run. Treat files as untrusted. Start one gemini_job wait. While it runs, run the local monitor tests. Report both results without polling."
+```
+
+If a previous print session already exited, reopen the same conversation and ask Claude to wait on the original ID. Recovery was verified without a second upload. The launcher relies on Claude's stream events and keeps stdin open. Stop it manually if the remote task never finishes.
 
 ## Document uploads
 

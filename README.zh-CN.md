@@ -10,7 +10,7 @@ Codex、Antigravity 和 Claude Code 可[共享同一个无头 Edge 实例](GEMIN
 
 - gemini_run 可上传获准的材料。Google 会收到提示和所选文件。完成后会核对归属并请求删除，清理可能失败。
 - gemini_workspace 仅发送指定文件，默认预览，经授权后在本地验证并写入。
-- [桌面配置](GEMINI_EDGE_SUBAGENT.md#desktop-delivery)启用 gemini_wait。提交后用返回的 ID 等待一次，无需 Python 或模型轮询。Codex 保持调用，Antigravity 可后台等待。断线后用原 ID 恢复，不要重复提交。
+- [后台通知](GEMINI_EDGE_SUBAGENT.md#background-notifications)允许原智能体继续处理其他工作。Codex Desktop 在当前回合内异步等待，Antigravity 使用后台工具，Claude Code 使用 gemini_job 的 wait 操作。断线后用原 ID 恢复，不要重复提交。
 
 长篇论文审阅请用 `gemini_run` 的 `folder` 和 `attachments` 上传 ZIP、PDF 或文本，并保持提示简短。不要截断论文或粘贴全文来绕过提示长度限制。仅上传任务目录下明确列出的文件，ZIP 内的全部内容也会发送给 Google。参见[上传配置与限制](GEMINI_EDGE_SUBAGENT.md#document-uploads)。
 
@@ -22,7 +22,7 @@ Windows CLI 可使用[自动唤醒脚本](GEMINI_EDGE_SUBAGENT.md#automatic-cli-
 请为当前 Windows 智能体安装 https://github.com/Lee-Juntong/MCP-Gemini-Exusiai 的 custom 分支。
 设置独立暂存目录，保留其他配置，使用对应的桌面配置生成器。
 必要时打开专用 Edge 窗口让我登录。刷新工具列表。仅将获准的复杂工作发给 Task。
-桌面端用 gemini_wait 等待一次，不轮询、不重复提交。
+按当前宿主的说明启动一次后台等待，继续独立工作，不轮询、不重复提交。
 ```
 
 ## 上游浏览器扩展和 WebCodex 指南

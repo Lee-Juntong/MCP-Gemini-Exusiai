@@ -11,7 +11,7 @@ Codex, Antigravity and Claude Code can [share one headless Edge instance](GEMINI
 | `gemini_run` | Send approved context to one saved Gemini Task. Carbon defaults to the primary profile with same-account Neon fallback. |
 | `gemini_workspace` | Send only listed source files, preview edits and verify changes locally before authorized writes. |
 | `gemini_job` | Monitor saved Tasks and recover them by private ID. |
-| `gemini_wait` | [Desktop delivery](GEMINI_EDGE_SUBAGENT.md#desktop-delivery) with one wait and no Python supervisor. |
+| `gemini_wait` | [Background notifications](GEMINI_EDGE_SUBAGENT.md#background-notifications) let Codex Desktop and Antigravity continue local work. Claude Code uses `gemini_job` with action `wait`. |
 
 Keep simple work with the original agent. Delegate complex work that needs remote commands, substantial context or independent subagents. Name the roles and allowed commands in a single prompt. Gemini has no local shell access.
 
@@ -26,10 +26,10 @@ For unattended Windows CLI runs, [the wake-up helper](GEMINI_EDGE_SUBAGENT.md#au
 ```text
 Install https://github.com/Lee-Juntong/MCP-Gemini-Exusiai (branch custom) for this Windows agent.
 Read GEMINI_EDGE_SUBAGENT.md. Check Node 22.18+ and Edge. Register gemini_edge with a dedicated staging root.
-Preserve other settings. Use the desktop config generator for Codex or Antigravity.
+Preserve other settings. Use the matching Codex, Antigravity or Claude config generator.
 Open dedicated Edge for sign-in if needed. Refresh discovery and check the tools.
-Keep simple tasks local. Only send approved work to saved Tasks. For desktop delivery,
-call gemini_wait once with the returned ID. Never poll or resubmit.
+Keep simple tasks local. Only send approved work to saved Tasks. Start one background
+wait using the host-specific instructions and continue independent work. Never poll or resubmit.
 ```
 
 ## Inherited browser extension and WebCodex guide
