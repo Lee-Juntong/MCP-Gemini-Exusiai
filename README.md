@@ -8,7 +8,7 @@ This independently maintained fork of [MCP SuperAssistant G](https://github.com/
 |---|---|
 | `gemini_run` | Delegate a prompt or upload approved documents with optional workload routing, account, model and effort controls. |
 | `gemini_workspace` | Send only listed source files, preview edits and verify changes locally before authorized writes. |
-| `gemini_job` | Retrieve long answers asynchronously on the same connection when enabled. |
+| `gemini_job` | Resume saved Tasks by ID across MCP restarts. Background Chat requires the original connection. |
 | Browser management | Use dedicated Edge profiles and temporary tabs, or opt into sharing a tab across regular chats with guarded deletion requests. |
 
 The [concurrency report](GEMINI_LAYOUT.md) includes failures and cleanup limitations. Chat uses Temporary Chat by default. Choose Task explicitly when the harness asks Gemini to coordinate subagents or several independent workstreams. Regular-chat scheduling is an opt-in compatibility mode for saved chats, with guarded deletion requests. High request limits allow queueing and do not guarantee simultaneous remote execution.

@@ -50,7 +50,7 @@ function findEdge() {
   return executable;
 }
 
-function directoryFor(profile) {
+export function directoryFor(profile) {
   const directory = profile || process.env.GEMINI_EDGE_PROFILE || path.join(import.meta.dirname, '..', '.gemini-edge-profile');
   fs.mkdirSync(directory, { recursive: true });
   return fs.realpathSync.native(directory);

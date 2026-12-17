@@ -8,7 +8,8 @@ import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
 import { signInRequired, removeOwned, regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
-import { startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
+import { collectTask, fingerprint, taskAction, taskStore } from './gemini-tasks.mjs';
+import { directoryFor, startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
@@ -251,7 +252,7 @@ async function runGemini(request) {
   }
 }
 
-async function runTab(edge, { prompt, deadline, maxOutputChars, signal, rawCode, selection, observed, attachments }) {
+async function runTab(edge, { prompt, deadline, persistTask, maxOutputChars, signal, rawCode, selection, observed, attachments }) {
   const started = Date.now();
   const log = msg => { if (METRICS_ENABLED) console.error(Date.now() - started, msg); };
   let page, target;
@@ -275,7 +276,8 @@ async function runTab(edge, { prompt, deadline, maxOutputChars, signal, rawCode,
       const ready = await page.evaluate(`(() => {
         const signed = !!document.querySelector('a[href*="SignOutOptions"], [aria-label*="Google Account" i], [aria-label*="account" i][role="button"], [data-email]');
         const editor = !!document.querySelector('.ql-editor.textarea, rich-textarea .ql-editor, [contenteditable="true"][role="textbox"], textarea[aria-label*="prompt" i]');
-        return document.readyState === 'complete' && location.origin === 'https://gemini.google.com' && signed && editor;
+        return document.readyState !== 'loading' && location.origin === 'https://gemini.google.com' &&
+          location.pathname === '/app' && signed && editor && !!document.querySelector('bard-mode-switcher button');
       })()`);
       if (ready) break;
       if (Date.now() > started + 60000) {
@@ -286,7 +288,7 @@ async function runTab(edge, { prompt, deadline, maxOutputChars, signal, rawCode,
       await sleep(250);
     }
     if (selection.mode === 'task') {
-      selection = {...selection, savedTask:true, finalLine:'Task complete.'};
+      selection = {...selection, persistTask:!!persistTask, savedTask:true, finalLine:'Task complete.'};
       prompt = 'Only after all requested work and any subagents have finished, end your final answer with a separate line saying “Task complete.” Never put that line in a progress update.\n\n' + prompt;
       if (/\b(?:parallel reviews?|independent approaches|multiple angles)\b/i.test(prompt) && !/\bsubagents?\b/i.test(prompt)) {
         prompt = 'Use independent subagents for the requested angles and synthesize one answer.\n\n' + prompt;
@@ -304,6 +306,10 @@ async function runTab(edge, { prompt, deadline, maxOutputChars, signal, rawCode,
     }
     const result = await page.evaluate(`(${chatTurn})(${JSON.stringify(prompt)},${maxOutputChars},${deadline},${rawCode},${JSON.stringify(selection)})`);
     if (selection.savedTask && result?.path) observed.pendingPath = result.path;
+    if (persistTask && result?.path && result.timing?.mode === 'task') {
+      persistTask({path:result.path,hash:fingerprint(prompt),model:result.timing.model,limit:maxOutputChars});
+      return;
+    }
     if (selection.savedTask && result?.path && result.text) {
       const status = await page.evaluate(`(${removeOwned})(${JSON.stringify(result.path)},${JSON.stringify(prompt)},true)`).catch(() => 'unconfirmed');
       observed.cleanup = status === 'submitted' ? 'delete-requested' : 'cleanup-unconfirmed';
@@ -364,14 +370,30 @@ if (regular) {
 }
 const background = process.env.GEMINI_ASYNC === '1' && !process.argv.includes('--once');
 if (background) {
-  TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Recommended for long calls. Task defaults to a job ID. Chat returns a job ID after 90s unless explicitly false. Keep this connection open.' };
-  tools.push({ name: 'gemini_job', description: 'Same connection only. result waits up to 90s, status is immediate, cancel stops local waiting.',
+  TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Task returns a durable ID after submission. Chat returns a connection-local ID after 90s or immediately if true. False keeps synchronous mode.' };
+  tools.push({ name: 'gemini_job', description: 'Task IDs survive restart. Chat IDs require this connection. Poll result until complete. Cancel stops local collection.',
     inputSchema: { type: 'object', required: ['id', 'action'], additionalProperties: false, properties: {
       id: { type: 'string' }, action: { type: 'string', enum: ['status', 'result', 'cancel'] },
     } } });
 }
 let inputClosed = false;
 const jobs = new Map();
+const saved = taskStore(root || 'prompt-only');
+const profileKey = account => fingerprint(directoryFor(profileFor(account)));
+async function recover(message,args) {
+  const controller = new AbortController();
+  if (active.has(message.id)) return fail(message.id,-32600,'Duplicate request.');
+  active.set(message.id,controller);
+  try {
+    const signal = AbortSignal.any([controller.signal,verification.signal]);
+    const result = await taskAction(saved,args.id,args.action,profileKey,
+      (record,save)=>withTaskPage(record.account,signal,(page,token)=>collectTask(page,token,record,save)),signal);
+    if (!result) return fail(message.id,-32602,'Unknown or expired job.');
+    reply(message.id,{...note(result.text),...(result.isError && {isError:true})});
+  } catch (error) {
+    reply(message.id,{isError:true,...note(verification.signal.reason?.message || error.message)});
+  } finally { active.delete(message.id); }
+}
 const active = new Map();
 const note = text => ({ content: [{ type: 'text', text }] });
 async function handle(message) {
@@ -397,7 +419,8 @@ async function handle(message) {
   const args = message.params?.arguments || {};
   if (name === 'gemini_job') {
     const job = jobs.get(args.id);
-    if (!job || job.id !== args.id) return fail(message.id, -32602, 'Unknown or expired job.');
+    if (!['status','result','cancel'].includes(args.action)) return fail(message.id,-32602,'Invalid action.');
+    if (!job) return recover(message,args);
     if (args.action === 'result') {
       if (job.waiters.size >= 4) return fail(message.id, -32000, 'Too many pending result requests.');
       if (!job.result) await new Promise(resolve => {
@@ -446,6 +469,7 @@ async function handle(message) {
   const deadline = timeoutMs === undefined ? Number.MAX_SAFE_INTEGER : Date.now() + timeoutMs;
   const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(new Error('Gemini deadline exceeded.')), timeoutMs);
   const observed = {};
+  let taskId;
   let attachments;
   try {
     const selection = route(args);
@@ -453,11 +477,13 @@ async function handle(message) {
       if (name !== TOOL.name) throw new Error('Attachments are available on gemini_run only.');
       attachments = stageAttachments(root, args.folder, args.attachments, !!staging);
     }
-    if (background && name === TOOL.name && args.background !== false) {
+    const durable = background && name === TOOL.name && args.background !== false && selection.mode === 'task';
+    taskId = durable ? crypto.randomUUID() : undefined;
+    if (!durable && background && name === TOOL.name && args.background !== false) {
       if (jobs.size >= 32) throw new Error('Job retention limit reached. Wait for results to expire.');
       pending = { id: crypto.randomUUID(), controller, waiters: new Set() };
       jobs.set(pending.id, pending);
-      if (args.background || selection.mode === 'task') detach();
+      if (args.background) detach();
       else handoff = setTimeout(() => {
         if (!inputClosed && !controller.signal.aborted) detach();
       }, 90_000);
@@ -465,6 +491,12 @@ async function handle(message) {
     const generate = (input, maxOutputChars, rawCode = false) => runGemini({
       prompt: input,
       timeoutMs, deadline, attachments,
+      persistTask: durable ? data => {
+        const now = Date.now();
+        saved.save(taskId,{...data,account:selection.account,profile:profileKey(selection.account),
+          trace:args.trace===true,state:'running',updated:now,deadline,delay:60000,next:now+60000});
+        observed.persisted = true;
+      } : undefined,
       maxOutputChars, rawCode, selection, observed,
       signal: controller.signal,
     });
@@ -474,10 +506,12 @@ async function handle(message) {
     const text = name === workspaceTool.name
       ? await workspace(root, args, request => generate(request, 20001, true), controller.signal)
       : await generate(prompt, clampNumber(args.max_output_chars, DEFAULT_MAX_OUTPUT_CHARS, 100, MAX_OUTPUT_CHARS));
+    if (observed.persisted) return finish(note(taskId));
     controller.signal.throwIfAborted();
     const prefix = args.trace === true ? `[ui ${observed.model} ${observed.effort ?? 'unset'} ${observed.mode} ${observed.cleanup ?? 'temporary'}]\n` : '';
     finish(note(prefix + text + (observed.pendingPath ? '\nCleanup unconfirmed for '+observed.pendingPath : observed.cleanup === 'cleanup-unconfirmed' ? '\nTask cleanup unconfirmed.' : '')));
   } catch (error) {
+    if (observed.persisted) return finish(note(taskId));
     const text = controller.signal.reason?.message ?? (error instanceof Error ? error.message : String(error));
     const warning = observed.pendingPath && !text.includes(observed.pendingPath)
       ? ' Cleanup unconfirmed for ' + observed.pendingPath : '';
@@ -491,16 +525,23 @@ async function handle(message) {
 
 // The local benchmark recovery utility can inspect a fresh, isolated tab only.
 export async function withAuditPage(work) {
-  const signal = AbortSignal.any([verification.signal, AbortSignal.timeout(120000)]);
-  return withBrowser(profileFor('primary'), signal, async edge => {
+  return withTaskPage('primary',verification.signal,work);
+}
+async function withTaskPage(account,parent,work) {
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(60000)]);
+  return withBrowser(profileFor(account), signal, async edge => {
     const target = await openChat(edge.endpoint, signal);
     const page = new CdpPage(target.webSocketDebuggerUrl);
+    const abort = () => page.close();
+    signal.addEventListener('abort',abort,{once:true});
     try {
       await page.command('Page.enable');
       await page.command('Page.addScriptToEvaluateOnNewDocument', { source: `(${hideGeminiSidebar})()` });
       return await work(page, signal);
     } finally {
+      signal.removeEventListener('abort',abort);
       page.close();
+      await Promise.race([edge.closeTab(target.id).catch(()=>{}),sleep(1000)]);
     }
   });
 }

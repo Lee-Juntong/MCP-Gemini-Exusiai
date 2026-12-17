@@ -151,6 +151,17 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     if (path !== '/app') route ??= path;
     const users = document.querySelectorAll('user-query');
     const replies = document.querySelectorAll('model-response');
+    if (selection.persistTask) {
+      if (route && route !== path) return {error:'Task changed. Submission uncertain. Do not replay.'};
+      if (/^\/app\/[a-z0-9]+$/i.test(path) && users.length) {
+        const lines = [...users[0].querySelectorAll('.query-text-line')];
+        const normalize = s => s.trim().replace(/\s+/g,' ');
+        if (normalize(lines.map(el=>el.textContent).join(' ')) === normalize(prompt))
+          return {path, timing:{model,mode:modeEvidence}};
+      }
+      if (Date.now()-submitted > 120000) return {error:'Task URL unconfirmed after submission. Do not replay.'};
+      continue;
+    }
     // Only inspect this turn. A spinner, stop button or empty shell is not progress.
     if (!useTask && !progressed) {
       const current = replies[continuation === 'message' ? 1 : 0];

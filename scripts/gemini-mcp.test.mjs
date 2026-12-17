@@ -84,7 +84,7 @@ test('a second process cannot open a locked profile, then can acquire after rele
   assert.equal(attempt().status, 0);
 });
 
-for (const kind of ['explicit background', 'automatic Task', 'slow Chat']) {
+for (const kind of ['explicit background', 'slow Chat']) {
 test(kind + ' can be cancelled while queued without launching Edge', async t => {
   const release = await acquireProfile('.', AbortSignal.timeout(3000));
   // Accelerate just the 90s handoff, keeping the real stdio and profile lock.
@@ -100,7 +100,7 @@ test(kind + ' can be cancelled while queued without launching Edge', async t => 
     child.stdin.write(JSON.stringify({ jsonrpc:'2.0', id: ++seq, method:'tools/call', params:{name,arguments:args} }) + '\n');
     return JSON.parse((await response)[0]);
   }
-  const options = kind === 'explicit background' ? {background:true} : kind === 'automatic Task' ? {mode:'task'} : {};
+  const options = kind === 'explicit background' ? {background:true} : {};
   const start = await call('gemini_run', {prompt:'test',...options});
   const id = start.result.content[0].text;
   assert.match(id, /^[a-f0-9-]{36}$/);

@@ -4,9 +4,19 @@ Use the shared stdio server directly from Codex, Antigravity or Claude Code. It 
 
 ## Timing and sign-in
 
-Chat allows five minutes from submission for the first visible answer text or meaningful thinking update. A spinner alone does not qualify. Once progress appears, the bridge waits without a default generation limit. Task has no default generation deadline. Set `timeout_ms` only for a deliberate hard limit (1,000–2,147,483,647 ms including queue time). Browser setup and sending still have separate limits. Long jobs occupy a tab and require the same connection. Host timeouts can still end synchronous calls, including workspace edits.
+Chat allows five minutes from submission for the first visible answer text or meaningful thinking update. A spinner alone does not qualify. Once progress appears, the bridge waits without a default generation limit. Task has no default generation deadline. Set `timeout_ms` only for a deliberate hard limit (1,000–2,147,483,647 ms including queue time). Browser setup and sending still have separate limits. Synchronous calls and background Chat occupy a tab and need the original connection. Host timeouts can still end synchronous calls, including workspace edits.
 
 Sign in once per dedicated Edge profile. Headless runs reuse that directory after closing Edge. A profile lock, a slow page or a missing editor alone does not imply an expired login. Check for an explicit sign-in or verification prompt before opening the sign-in window again. Never copy cookies between profiles.
+
+### Live restart test
+
+On December 17, 2026 a Windows test sent one ZIP to Carbon Task asking for two independent subagents to identify the toolchain version and paper title. The submitting MCP exited after returning the saved ID at 27.1 seconds. Each subsequent call used a new Node process. Two polls returned running, then the correct values and a deletion request arrived at 232.4 seconds. A fifth process obtained the identical cached answer at 233.5 seconds. Windows reported zero direct Edge children of each test server at response time. This checks release between calls, not peak memory or remote subagent count. Deletion was requested without a verification revisit.
+
+To reproduce, supply a staging root, task folder, ZIP filename and expected substrings. The archive should contain lean-toolchain and paper/main.tex. The script sends the entire archive to Google and temporarily stores a private receipt in the Windows temp directory. If collection is interrupted, add `--resume <receipt-path>` to reuse that ID. Remove the receipt after recovery.
+
+~~~powershell
+python scripts/test-task-restart.py C:\work\staging sample review.zip "expected version" "expected title"
+~~~
 
 ## Regular chats with automatic deletion requests
 
@@ -20,7 +30,17 @@ For initial testing, consider setting `GEMINI_MAX_TURNS=5` and keep submissions 
 
 Separate clients normally launch separate MCP processes. One process waits up to 30 seconds for another to release the same profile, then reports busy without sending. For simultaneous Codex and Antigravity sessions, set `GEMINI_EDGE_PROFILE` to a different absolute dedicated directory in each server environment. Sign in once per directory with `node scripts/start-gemini-edge.mjs --headful --user-data-dir <directory>` and close that window. You can sign into the same account in both. No automatic account switching occurs.
 
-For serial hosts or long analysis, set `GEMINI_ASYNC=1` in the server environment and reconnect. Use `background: true` for an immediate job ID. With async enabled, `gemini_run` defaults to immediate background execution for Task. Chat returns the answer directly if ready within 90 seconds and hands back a job ID otherwise. Explicit `background: false` keeps a synchronous call. Keep the MCP connection open. Send the returned UUID as `id` to `gemini_job` with `action: "result"`. It waits up to 90 seconds. Repeat only if the result is `running`. Use `status` for an immediate check or `cancel` to stop the local wait. Cancellation cannot guarantee that remote computation stops. Results stay in memory for ten minutes, up to 32 jobs per connection. Disconnecting loses them. Background execution keeps Edge open and does not grant access to Gemini Task mode. Workspace writes remain synchronous.
+Enable `GEMINI_ASYNC=1` and reconnect. For Chat, `background: true` returns an immediate job ID. Otherwise Chat returns an answer within 90 seconds or hands back a connection-local ID. Keep that connection open. Chat results remain in memory for ten minutes, up to 32 jobs. Explicit `background: false` keeps calls synchronous. Workspace edits remain synchronous.
+
+## Recovering a saved Task
+
+Call `gemini_run` with `mode: "task"` and `background: true`. Omit effort. Save the returned UUID privately. Submission waits for a matching user turn, its conversation URL and a local checkpoint. The bridge closes the tab and stops Edge when no other turns need it. The host can then exit. A crash before the UUID arrives leaves submission uncertain. Never blindly replay the prompt.
+
+After restarting the server with the same staging or workspace root, profile and async setting, call `gemini_job` with `{"id":"<returned UUID>","action":"result"}`. Repeat on `running`. Checks are caller-driven. No daemon runs between checks. The first visit is due after one minute, then two, four and five minutes, capped at five. A result request can wait up to 85 seconds before opening Edge. Status skips the wait and checks Gemini if due. Cancel stops local collection and can leave the remote Task running. A busy profile or transient navigation failure can be retried with the same ID.
+
+The bridge visits only the recorded Gemini path and checks the original prompt fingerprint before reading the latest answer. It saves the result before requesting deletion. A missing final line can leave the job pending. The dedicated profile must remain signed into the original Google account. The bridge checks the profile directory, and cannot establish account identity after a manual account change.
+
+Records live under `%LOCALAPPDATA%\\GeminiEdgeMCP\\tasks-v1` on Windows. A job ID acts as a secret key for its encrypted record. Keep it out of logs and shared files. The bridge stores the route, path, prompt hash, timing, limits and eventually the answer. It does not store attachment copies in the record. Completed, cancelled and failed records expire after 24 hours and are removed on subsequent access. Pending records have no automatic expiry unless a timeout is supplied. There is no history scan or job enumeration.
 
 ## Claude Code
 
@@ -70,7 +90,7 @@ Configure `--staging-root` or `GEMINI_WORKSPACE_ROOT` as described below. Stage 
 }
 ```
 
-Background calls require `GEMINI_ASYNC=1`. Retrieve their result through `gemini_job` on the same connection. When the user explicitly requests Task, set `mode` to `task` and omit `effort`. The bridge requires a visible Task control and fails before sending if unavailable. Background execution alone does not select Task.
+Background calls require `GEMINI_ASYNC=1`. Use `gemini_job` to retrieve the result. Background Chat requires the original connection. When the user explicitly requests Task, set `mode` to `task` and omit `effort`. The bridge requires a visible Task control and fails before sending if unavailable. Background execution alone does not select Task.
 
 Bridge limits are 1–10 listed files, 20 MiB per file and 50 MiB per batch. Accepted extensions are ZIP, PDF, TXT, MD, TEX, LEAN, JSON, CSV, PY, JS, TS, PNG, JPG, JPEG and WEBP. Google can impose stricter format, size and account restrictions. The bridge waits for filename chips and upload processing before submitting. A rejected or unconfirmed upload stops the request. It does not fall back to pasting file contents.
 
