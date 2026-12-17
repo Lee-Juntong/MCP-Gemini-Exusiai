@@ -6,14 +6,14 @@ This independently maintained fork of [MCP SuperAssistant G](https://github.com/
 
 | Added in this fork | What it does |
 |---|---|
-| `gemini_run` | Delegate a prompt or upload approved documents with optional workload routing, account, model and effort controls. |
+| `gemini_run` | Send approved context to one saved Gemini Task. Carbon defaults to the primary profile with same-account Neon fallback. |
 | `gemini_workspace` | Send only listed source files, preview edits and verify changes locally before authorized writes. |
-| `gemini_job` | Saved Tasks are monitored automatically. Subscribe to completion updates or use one `wait` call. Resume by ID after restarts. Background Chat requires the original connection. |
-| Browser management | Use dedicated Edge profiles and temporary tabs, or opt into sharing a tab across regular chats with guarded deletion requests. |
+| `gemini_job` | Monitor saved Tasks and recover them by private ID. |
+| `gemini_wait` | [Desktop delivery](GEMINI_EDGE_SUBAGENT.md#desktop-delivery) with one wait and no Python supervisor. |
 
-The [concurrency report](GEMINI_LAYOUT.md) includes failures and cleanup limitations. Chat uses Temporary Chat by default. Choose Task explicitly when the harness asks Gemini to coordinate subagents or several independent workstreams. Regular-chat scheduling is an opt-in compatibility mode for saved chats, with guarded deletion requests. High request limits allow queueing and do not guarantee simultaneous remote execution.
+Keep simple work with the original agent. Delegate complex work that needs remote commands, substantial context or independent subagents. Name the roles and allowed commands in a single prompt. Gemini has no local shell access.
 
-**Privacy.** Gemini receives the prompt and any selected files. Keep credentials and confidential data out. Chat defaults to Temporary Chat. Task creates a saved conversation in a dedicated tab. The bridge requests deletion after checking the URL and prompt. Saved conversations can remain in history if cleanup fails.
+**Privacy.** Google receives the prompt and selected files. Every delegation creates a saved conversation. The bridge requests deletion after checking ownership. Cleanup can fail. Older [Chat benchmarks](GEMINI_LAYOUT.md) describe previous releases.
 
 For manuscript review, use `gemini_run` with `folder` and `attachments`, then a short review instruction. Upload approved ZIP/PDF/text files instead of pasting or truncating large documents. The bridge snapshots only the listed files under the configured task root. Google receives their complete contents, including anything inside a ZIP. See [attachment setup and limits](GEMINI_EDGE_SUBAGENT.md#document-uploads).
 
@@ -23,11 +23,11 @@ For unattended Windows CLI runs, [the wake-up helper](GEMINI_EDGE_SUBAGENT.md#au
 
 ```text
 Install https://github.com/Lee-Juntong/MCP-Gemini-Exusiai (branch custom) for this Windows agent.
-Read GEMINI_EDGE_SUBAGENT.md. Check Node 22.18+ and Edge. Register gemini_edge using
-the absolute server path, a dedicated staging folder and GEMINI_ASYNC=1.
-Preserve my other MCP settings and use Temporary Chat. Open the dedicated Edge window
-and pause for me to sign in and close it. Reconnect, list the three tools and verify
-17 times 23 via gemini_run with trace enabled. Report the actual response and route.
+Read GEMINI_EDGE_SUBAGENT.md. Check Node 22.18+ and Edge. Register gemini_edge with a dedicated staging root.
+Preserve other settings. Use the desktop config generator for Codex or Antigravity.
+Open dedicated Edge for sign-in if needed. Refresh discovery and check the tools.
+Keep simple tasks local. Only send approved work to saved Tasks. For desktop delivery,
+call gemini_wait once with the returned ID. Never poll or resubmit.
 ```
 
 ## Inherited browser extension and WebCodex guide

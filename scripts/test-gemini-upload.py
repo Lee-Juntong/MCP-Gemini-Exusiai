@@ -9,8 +9,8 @@ with zipfile.ZipFile(root/'task'/'note.zip','w') as z:
     z.write(root/'task'/'note.txt','note.txt')
 name='note.zip' if '--zip' in sys.argv else 'note.txt'
 args=dict(prompt='Read the attached file. Reply with its secret test value only.',folder='task',
-          attachments=[name],model='neon',account='primary',mode='chat',effort='low',trace=True,timeout_ms=300000)
-env=dict(os.environ,GEMINI_ASYNC='1',GEMINI_CHAT_POLICY='' if '--temporary' in sys.argv else 'delete',GEMINI_VERIFY_DELETION='0')
+          attachments=[name],model='neon',account='primary',mode='task',background=False,trace=True,timeout_ms=300000)
+env=dict(os.environ,GEMINI_ASYNC='1',GEMINI_VERIFY_DELETION='0')
 server=Path(__file__).with_name('gemini-edge-mcp.mjs')
 request=dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name='gemini_run',arguments=args))
 try:

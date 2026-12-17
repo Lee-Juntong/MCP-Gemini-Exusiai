@@ -198,83 +198,16 @@ for (const scenario of ['missing task', 'no toggle', 'visible sidebar', 'missing
   });
 }
 
-test('routing respects explicit choices and keeps workspace edits in chat by default', () => {
-  const prompt = 'multi-step research';
-  assert.equal(route({prompt}).mode, 'chat');
-  assert.equal(route({prompt, files:['a.js']}).mode, 'chat');
-  assert.equal(route({prompt, mode:'chat'}).mode, 'chat');
-  assert.equal(route({prompt, mode:'task'}).mode, 'task');
-  assert.equal(route({prompt, effort:'auto', files:['a','b']}).effort, 'high');
-  assert.equal(route({prompt, effort:'auto', files:['a','b','c']}).effort, 'high');
-  assert.throws(() => route({prompt, effort:'high', mode:'task'}));
-  assert.throws(() => route({prompt, mode:'bogus'}));
-});
-
-test('Neon for coding regardless of file count, Carbon for explicit Task', () => {
-  const prompt = 'edit';
-  assert.equal(route({ prompt }).effort, 'high');
-  assert.equal(route({ prompt, mode:'task' }).effort, undefined);
-  assert.equal(route({ prompt, effort:'low' }).effort, 'low');
-  assert.equal(route({ prompt }).model, 'neon');
-  assert.equal(route({ prompt, files: ['a','b','c'] }).model, 'neon');
-  assert.equal(route({ prompt, mode: 'task' }).model, 'carbon');
-  assert.equal(route({ prompt, mode: 'task' }, {}).account, 'primary');
-  assert.equal(route({ prompt, account: 'secondary' }).account, 'secondary');
-  assert.equal(route({ prompt, mode: 'task', model: 'neon' }).model, 'neon');
-  assert.throws(() => route({ prompt, account: '../other' }));
-});
-
-test('strategy presets and inferred workload routes agree', () => {
-  for (const [strategy, prompt, model, effort] of [
-    ['implement', 'Refactor the parser' + ' '.repeat(4100), 'neon', 'high'],
-    ['precise', 'Fix the failing unit test', 'carbon', 'medium'],
-    ['reason', 'Prove uniqueness', 'carbon', 'high'],
-    ['verify', 'Check the proof', 'carbon', 'high'],
-    ['economy', 'Bulk rename', 'neon', 'medium'],
-    ['explore', 'Explore independent approaches to proof discovery', 'carbon'],
-    ['execute', 'Test in a remote browser', 'carbon'],
-  ]) {
-    const expected = { account: 'primary', model, effort, mode: effort ? 'chat' : 'task' };
-    assert.deepEqual(route({ prompt: 'edit', strategy }, {}), expected);
-    assert.deepEqual(route({ prompt }, { GEMINI_AUTO_TASK: '1' }), expected);
-    if (!effort) assert.equal(route({ prompt }, {}).mode, 'chat');
-  }
-});
-
-test('explicit controls and account priority survive workload inference', () => {
-  const env = { GEMINI_AUTO_TASK: '1', GEMINI_TASK_ACCOUNT: 'secondary' };
-  const prompt = 'Use a remote browser';
-  assert.equal(route({ prompt }, env).account, 'secondary');
-  assert.equal(route({ prompt, account: 'primary' }, env).account, 'primary');
-  assert.equal(route({ prompt, mode: 'chat' }, env).mode, 'chat');
-  assert.equal(route({ prompt, model: 'carbon' }, {}).effort, 'medium');
-  assert.deepEqual(route({ prompt, strategy: 'explore', effort: 'low', model: 'neon' }, env),
-    { account: 'primary', mode: 'chat', model: 'neon', effort: 'low' });
-  assert.throws(() => route({ prompt, strategy: 'invalid' }), /strategy/);
-});
-
-test('secondary registration alone never routes requests to it', () => {
-  const env = { GEMINI_SECONDARY_PROFILE: '/second' };
-  const request = { prompt: 'edit' };
-  assert.equal(route(request, env).account, 'primary');
-  env.GEMINI_DEFAULT_ACCOUNT = 'secondary';
-  env.GEMINI_CARBON_ACCOUNT = 'primary';
-  env.GEMINI_TASK_ACCOUNT = 'secondary';
-  assert.equal(route(request, env).account, 'secondary');
-  assert.equal(route({ ...request, model: 'carbon' }, env).account, 'primary');
-  assert.equal(route({ ...request, mode: 'task' }, env).account, 'secondary');
-  assert.equal(route({ ...request, mode: 'task', account: 'primary' }, env).account, 'primary');
-  assert.throws(() => route(request, { GEMINI_NEON_ACCOUNT: 'other' }));
-});
-
-test('Hydrogen is explicit, Chat-only and has no thinking level or automatic account change', () => {
-  const env = { GEMINI_SECONDARY_PROFILE: '/second' };
-  assert.deepEqual(route({ prompt: 'edit', model: 'hydrogen' }, env), { model: 'hydrogen', account: 'primary', mode: 'chat', effort: undefined });
-  assert.equal(route({ prompt: 'edit', model: 'hydrogen', effort: 'auto' }, env).effort, undefined);
-  assert.equal(route({ prompt: 'edit', model: 'hydrogen' }, { ...env, GEMINI_HYDROGEN_ACCOUNT: 'secondary' }).account, 'secondary');
-  assert.equal(route({ prompt: 'edit' }, env).model, 'neon');
-  assert.throws(() => route({ prompt: 'edit', model: 'hydrogen', effort: 'high' }, env));
-  assert.throws(() => route({ prompt: 'edit', model: 'hydrogen', mode: 'task' }, env));
+test('all delegations use saved Tasks and respect account scope', () => {
+  for (const args of [{}, {mode:'auto'}, {files:['x']}, {prompt:'verify proof'}])
+    assert.deepEqual(route(args,{}),{model:'carbon',account:'primary',mode:'task',effort:undefined});
+  assert.equal(route({model:'neon'},{}).model,'neon');
+  const env={GEMINI_TASK_ACCOUNT:'secondary',GEMINI_CARBON_ACCOUNT:'primary'};
+  assert.equal(route({},env).account,'secondary');
+  assert.equal(route({account:'primary'},env).account,'primary');
+  assert.equal(route({},{GEMINI_SECONDARY_PROFILE:'other'}).account,'primary');
+  for (const args of [{mode:'chat'},{model:'hydrogen'},{effort:'high'},{strategy:'economy'},{account:'other'}])
+    assert.throws(()=>route(args,{}));
 });
 
 for (const mode of ['chat', 'task']) {

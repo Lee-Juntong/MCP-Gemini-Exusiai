@@ -7,7 +7,7 @@ import { verify } from './gemini-verify.mjs';
 
 export const workspaceTool = {
   name: 'gemini_workspace',
-  description: 'Handle small edits locally. Preferred for substantial bounded coding tasks. Supply task and approved relative paths only. Sends listed UTF-8 files to Google. Preview by default. Use apply:true only for authorized writes, returns compact local checks. Request diff only for review.',
+  description: 'Handle small edits locally. Use a saved Gemini Task for complex bounded edits. Remote commands cannot access the local folder. Supply task and approved relative paths only. Sends listed UTF-8 files to Google. Preview by default. Use apply:true only for authorized writes, returns compact local checks. Request diff only for review.',
   inputSchema: {
     type: 'object', required: ['prompt', 'folder', 'files'], additionalProperties: false,
     properties: {

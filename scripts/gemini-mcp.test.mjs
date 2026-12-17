@@ -29,7 +29,11 @@ test('regular cleanup refuses mismatched URLs, markers, extra turns and changes 
   assert.equal(await removeOwned('/app/abc','owned'),'action');
   assert.equal(clicked,1);
 });
-import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { taskStore } from './gemini-tasks.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -83,34 +87,6 @@ test('a second process cannot open a locked profile, then can acquire after rele
   try { assert.match(attempt().stderr, /profile busy/); } finally { release(); }
   assert.equal(attempt().status, 0);
 });
-
-for (const kind of ['explicit background', 'slow Chat']) {
-test(kind + ' can be cancelled while queued without launching Edge', async t => {
-  const release = await acquireProfile('.', AbortSignal.timeout(3000));
-  // Accelerate just the 90s handoff, keeping the real stdio and profile lock.
-  const preload = 'const timer=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===90000?20:ms,...args)';
-  const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), server], { env: { ...process.env, GEMINI_EDGE_PROFILE: process.cwd(),
-    GEMINI_TASK_ACCOUNT: 'primary',
-    GEMINI_DEFAULT_ACCOUNT: 'primary', GEMINI_NEON_ACCOUNT: 'primary', GEMINI_ASYNC: '1' } });
-  t.after(() => { child.kill(); release(); });
-  const lines = createInterface({ input: child.stdout });
-  let seq = 0;
-  async function call(name, args) {
-    const response = once(lines, 'line', { signal: AbortSignal.timeout(3000) });
-    child.stdin.write(JSON.stringify({ jsonrpc:'2.0', id: ++seq, method:'tools/call', params:{name,arguments:args} }) + '\n');
-    return JSON.parse((await response)[0]);
-  }
-  const options = kind === 'explicit background' ? {background:true} : {};
-  const start = await call('gemini_run', {prompt:'test',...options});
-  const id = start.result.content[0].text;
-  assert.match(id, /^[a-f0-9-]{36}$/);
-  assert.equal((await call('gemini_job',{id,action:'status'})).result.content[0].text,'running');
-  await call('gemini_job',{id,action:'cancel'});
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal((await call('gemini_job',{id,action:'result'})).result.isError,true);
-});
-
-}
 
 test('Edge drops inherited Windows compatibility settings without changing host environment', () => {
   const env = { __COMPAT_LAYER: 'DetectorsAppHealth', __compat_layer: 'RunAsInvoker', PATH: '/bin', GEMINI_DEFAULT_ACCOUNT: 'primary' };
@@ -193,9 +169,9 @@ test('scoped clients get workspace-first routing and preview defaults', () => {
     assert.match(init.result.instructions, /Prefer gemini_workspace/);
     const [workspace, inline] = list.result.tools;
     for (const tool of [workspace, inline]) {
-      assert.equal(tool.inputSchema.properties.strategy.default, 'auto');
-      assert.deepEqual(tool.inputSchema.properties.strategy.enum,
-        ['auto', 'implement', 'precise', 'reason', 'verify', 'explore', 'execute', 'economy']);
+      assert.equal(tool.inputSchema.properties.strategy,undefined);
+      assert.equal(tool.inputSchema.properties.effort,undefined);
+      assert.deepEqual(tool.inputSchema.properties.mode.enum,['task']);
     }
     for (const tool of [inline, workspace]) {
       assert.equal(tool.inputSchema.properties.timeout_ms.default, undefined);
@@ -230,4 +206,37 @@ test('staging rejects root-level tasks and yields to a task-specific environment
   const error = root => JSON.parse(run(args, input, root).stdout).result.content[0].text;
   assert.match(error(''), /dedicated task subfolder/);
   assert.match(error(process.cwd()), /source files/);
+});
+
+test('desktop configs isolate background waiting and recover a saved Task after restart', {timeout:5000}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'desktop-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const codex = run(['--codex-config',dir]).stdout;
+  assert.match(codex,/tool_timeout_sec = 86400/);
+  assert.match(codex,/GEMINI_DESKTOP = "1"/);
+  const entry = JSON.parse(run(['--antigravity-config',dir]).stdout).mcpServers.gemini_edge;
+  assert.deepEqual(entry.tools,{gemini_wait:{background:'always'}});
+  assert.equal(entry.timeoutSeconds,86400);
+  const child = spawn(entry.command,entry.args,{env:{...process.env,...entry.env,LOCALAPPDATA:dir}});
+  t.after(()=>child.kill());
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  let seq=0;
+  async function send(method,params) {
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++seq,method,params})+'\n');
+    return JSON.parse((await lines.next()).value);
+  }
+  const list=(await send('tools/list')).result.tools;
+  assert.ok(list.some(tool=>tool.name==='gemini_wait'));
+  const call=(name,args)=>send('tools/call',{name,arguments:args});
+  const id=randomUUID();
+  assert.ok((await call('gemini_wait',{id,action:'cancel'})).error);
+  assert.ok((await call('gemini_wait',{id})).result.isError);
+  assert.ok((await call('gemini_run',{prompt:'test',mode:'chat'})).result.isError);
+  const store=taskStore(entry.args[2],path.join(dir,'GeminiEdgeMCP','tasks-v1'));
+  const record={path:'/app/abcd',updated:Date.now(),state:'complete',answer:'saved answer',cleanup:'delete-requested'};
+  store.save(id,record);
+  assert.equal((await call('gemini_wait',{id})).result.content[0].text,'saved answer');
+  store.save(id,{...record,state:'cancelled',error:'cancelled'});
+  assert.ok((await call('gemini_wait',{id})).result.isError);
+  child.stdin.end();
 });

@@ -4,13 +4,11 @@
 
 本项目是 [MCP SuperAssistant G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的独立维护分支。上游扩展让 Gemini 调用本地工具。本分支还让 Codex、Antigravity 和 Claude Code 通过本地 stdio MCP 服务器调用 Gemini 网页版。Windows 用户只需 Node 和 Edge，无需构建浏览器扩展。
 
-- `gemini_run` 根据任务选择模型、思考强度及模式，支持手动指定账号及上传经批准的文档。
-- `gemini_workspace` 仅发送指定文件，默认预览，经授权后验证并写入。
-- 开启 `GEMINI_ASYNC=1` 后，服务器会自动监控已提交的 Task。宿主可订阅完成通知，也可调用一次 `gemini_job` 的 `wait`。重启后使用原 ID 重新订阅或等待。后台 Chat 仍需保持原连接。详见[恢复说明](GEMINI_EDGE_SUBAGENT.md#recovering-a-saved-task)。
+简单问题和小范围修改由本地智能体处理。复杂工作需要远程命令、大量上下文或多个子智能体时，使用一个保存到历史记录的 Gemini Task，明确分工和命令范围。默认使用主账号 Carbon，不可用时在同一账号尝试 Neon。
 
-[并发测试报告](GEMINI_LAYOUT.md) 同时记录失败与清理限制。普通对话模式会错开提交，及时关闭已完成的标签页，遇到 Google 人工验证即停止当前 MCP 连接的请求。默认确认删除操作后不再重新访问对话，可用 `GEMINI_VERIFY_DELETION=1` 启用严格复查。并发上限允许排队，不保证远端同时运行同样数量的任务。
-
-Chat 默认使用临时对话。Task 会在独立标签页创建保存到历史记录的对话，完成后核对网址和提示内容再请求删除。清理失败时对话可能保留在历史记录中。提示和指定文件会发送给 Google，请勿包含敏感信息。
+- gemini_run 可上传获准的材料。Google 会收到提示和所选文件。完成后会核对归属并请求删除，清理可能失败。
+- gemini_workspace 仅发送指定文件，默认预览，经授权后在本地验证并写入。
+- [桌面配置](GEMINI_EDGE_SUBAGENT.md#desktop-delivery)启用 gemini_wait。提交后用返回的 ID 等待一次，无需 Python 或模型轮询。Codex 保持调用，Antigravity 可后台等待。断线后用原 ID 恢复，不要重复提交。
 
 长篇论文审阅请用 `gemini_run` 的 `folder` 和 `attachments` 上传 ZIP、PDF 或文本，并保持提示简短。不要截断论文或粘贴全文来绕过提示长度限制。仅上传任务目录下明确列出的文件，ZIP 内的全部内容也会发送给 Google。参见[上传配置与限制](GEMINI_EDGE_SUBAGENT.md#document-uploads)。
 
@@ -20,10 +18,9 @@ Windows CLI 可使用[自动唤醒脚本](GEMINI_EDGE_SUBAGENT.md#automatic-cli-
 
 ```text
 请为当前 Windows 智能体安装 https://github.com/Lee-Juntong/MCP-Gemini-Exusiai 的 custom 分支。
-阅读 GEMINI_EDGE_SUBAGENT.md，检查 Node 22.18+ 与 Edge，用绝对路径注册 gemini_edge，
-设置独立暂存目录和 GEMINI_ASYNC=1，保留其他 MCP 配置，使用临时对话。
-打开专用 Edge 窗口，等我手动登录并关闭窗口。重新连接并确认三个工具可用。
-用 gemini_run 开启 trace 计算 17 乘 23，报告实际结果和路由。
+设置独立暂存目录，保留其他配置，使用对应的桌面配置生成器。
+必要时打开专用 Edge 窗口让我登录。刷新工具列表。仅将获准的复杂工作发给 Task。
+桌面端用 gemini_wait 等待一次，不轮询、不重复提交。
 ```
 
 ## 上游浏览器扩展和 WebCodex 指南
