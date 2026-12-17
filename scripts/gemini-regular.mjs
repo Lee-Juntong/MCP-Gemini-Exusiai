@@ -88,9 +88,23 @@ export function serialQueue() {
 
 export function composerReady() {
   return location.origin === 'https://gemini.google.com' && location.pathname === '/app' &&
-    document.readyState === 'complete' && !!document.querySelector('a[href*="SignOutOptions"]') &&
-    !!document.querySelector('.ql-editor.textarea') && !document.querySelector('user-query,model-response') &&
-    !!document.querySelector('button[aria-label="Turn on temporary chat" i]');
+    document.readyState === 'complete' && signedInEvidence() &&
+    !!composerEditor() && !document.querySelector('user-query,model-response') &&
+    !document.querySelector('button[aria-label="Turn off temporary chat" i]');
+}
+
+export function composerEditor() {
+  return document.querySelector(
+    '.ql-editor.textarea, rich-textarea .ql-editor, ' +
+    '[contenteditable="true"][role="textbox"], textarea[aria-label*="prompt" i]');
+}
+
+// Gemini changed the account-menu markup. Keep this check bounded to visible
+// account indicators instead of depending on one legacy SignOutOptions anchor.
+export function signedInEvidence() {
+  return !!document.querySelector(
+    'a[href*="SignOutOptions"], [aria-label*="Google Account" i], ' +
+    '[aria-label*="account" i][role="button"], [data-email]');
 }
 
 // Serialize submissions across tabs. A second queue protects just this tab.

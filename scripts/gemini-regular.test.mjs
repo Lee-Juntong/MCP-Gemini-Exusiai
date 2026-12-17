@@ -1,9 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { regularSession, serialQueue, verificationGate } from './gemini-regular.mjs';
+import { composerEditor, composerReady, regularSession, serialQueue, signedInEvidence, verificationGate } from './gemini-regular.mjs';
 
 const request = (i, signal = new AbortController().signal) =>
   ({ prompt: String(i), signal, observed: {}, timeoutMs: 900000, selection: {} });
+
+test('current Gemini account markup is accepted without the legacy temporary-chat toggle', t => {
+  const editor = { getClientRects: () => [1] };
+  const account = { getClientRects: () => [1] };
+  const document = {
+    readyState: 'complete',
+    querySelector(selector) {
+      if (selector.includes('Google Account')) return account;
+      if (selector.includes('ql-editor') || selector.includes('contenteditable')) return editor;
+      return null;
+    },
+  };
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const oldLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: 'https://gemini.google.com', pathname: '/app' } });
+  t.after(() => {
+    oldDocument ? Object.defineProperty(globalThis, 'document', oldDocument) : delete globalThis.document;
+    oldLocation ? Object.defineProperty(globalThis, 'location', oldLocation) : delete globalThis.location;
+  });
+  assert.equal(signedInEvidence(), true);
+  assert.equal(composerEditor(), editor);
+  assert.equal(composerReady(), true);
+});
 
 function fakeBrowser({ stale = false, response, delayedComposer = false } = {}) {
   const urls = [], chats = new Map(), polls = new Map();

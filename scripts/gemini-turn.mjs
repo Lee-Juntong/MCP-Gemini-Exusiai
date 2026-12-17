@@ -1,10 +1,14 @@
 // Executed in the new tab. Only inspect the composer and this turn's response.
 export async function chatTurn(prompt, limit, deadline, rawCode = false, selection = { mode: 'chat' }) {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const editor = () => document.querySelector('.ql-editor.textarea[contenteditable="true"]');
+  const editor = () => document.querySelector(
+    '.ql-editor.textarea[contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], ' +
+    '[contenteditable="true"][role="textbox"], textarea[aria-label*="prompt" i]');
   const fresh = () => location.origin === 'https://gemini.google.com' && location.pathname === '/app'
     && !document.querySelector('user-query,model-response');
-  const signed = () => document.querySelector('a[href*="SignOutOptions"]');
+  const signed = () => document.querySelector(
+    'a[href*="SignOutOptions"], [aria-label*="Google Account" i], ' +
+    '[aria-label*="account" i][role="button"], [data-email]');
   const busy = () => !!document.querySelector('button[aria-label^="Stop" i], button.stop-button');
   const temporary = () => !!document.querySelector('button[aria-label="Turn off temporary chat" i]');
   const sidebarHidden = () => {
@@ -15,7 +19,8 @@ export async function chatTurn(prompt, limit, deadline, rawCode = false, selecti
     });
   };
   if (!fresh() || !signed() || !sidebarHidden()) return { error: 'Private chat unavailable.' };
-  const regular = () => !temporary() && !!document.querySelector('button[aria-label="Turn on temporary chat" i]');
+  // Regular chats no longer expose the old toggle in every composer revision.
+  const regular = () => !temporary();
   const correctSession = selection.marker ? regular : temporary;
   if (selection.marker) {
     for (let i = 0; i < 60 && !regular() && fresh(); i++) await wait(150);
