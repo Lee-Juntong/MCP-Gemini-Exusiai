@@ -36,7 +36,16 @@ Enable `GEMINI_ASYNC=1` and reconnect. For Chat, `background: true` returns an i
 
 Call `gemini_run` with `mode: "task"` and `background: true`. Omit effort. Save the returned UUID privately. Submission waits for a matching user turn, its conversation URL and a local checkpoint. The bridge closes the tab and stops Edge when no other turns need it. The host can then exit. A crash before the UUID arrives leaves submission uncertain. Never blindly replay the prompt.
 
-After restarting the server with the same staging or workspace root, profile and async setting, call `gemini_job` with `{"id":"<returned UUID>","action":"result"}`. Repeat on `running`. Checks are caller-driven. No daemon runs between checks. The first visit is due after one minute, then two, four and five minutes, capped at five. A result request can wait up to 85 seconds before opening Edge. Status skips the wait and checks Gemini if due. Cancel stops local collection and can leave the remote Task running. A busy profile or transient navigation failure can be retried with the same ID.
+The connected server schedules the first check after one minute, then two, four and five minutes, capped at five. Edge closes between checks when idle. There is no separate daemon. If the server exits, restart with the same staging or workspace root, profile and async setting. Reattach with the original ID using either method below. Monitoring does not require the model to generate status polls.
+
+- **Resource subscriptions.** On the bridge's 2024-11-05 stdio protocol send `resources/subscribe` with `{"uri":"gemini-task://jobs/<returned UUID>"}`. One `notifications/resources/updated` event carries the URI when the Task finishes, fails, is cancelled or monitoring pauses. Use `resources/read` for the state or `gemini_job` with `action: "result"` for the answer. Late subscribers receive an immediate update for terminal jobs. Treat the URI as private. Unsubscribing silences notifications. The host must handle the event to wake an agent.
+- **Tool-only clients.** Call `gemini_job` once with `{"id":"<returned UUID>","action":"wait"}`. The call returns the final answer directly. If a host deadline interrupts the wait, reattach with the same ID. The server continues monitoring while connected. The older `result` action still supports bounded waits. Chat jobs use `result` on the original connection.
+
+Cancellation stops local collection and can leave the remote Task running. Busy locks are retried. Other collection errors pause monitoring. Resolve the cause and reattach. Never resubmit a pending prompt to resume it.
+
+### Live notification test
+
+On December 17, 2026 a local stdio client submitted a Carbon Task with a ZIP, subscribed at 15.7 seconds and received an update at 210.9 seconds. It made zero status polls and one final result call. The toolchain and title matched the archive. Deletion was requested without a revisit. This verifies protocol delivery in a test client. Native host wake-up and billed tokens were not measured. Reproduce with the same arguments as the restart test below using `scripts/test-task-notify.py`.
 
 The bridge visits only the recorded Gemini path and checks the original prompt fingerprint before reading the latest answer. It saves the result before requesting deletion. A missing final line can leave the job pending. The dedicated profile must remain signed into the original Google account. The bridge checks the profile directory, and cannot establish account identity after a manual account change.
 

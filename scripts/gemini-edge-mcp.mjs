@@ -8,6 +8,7 @@ import { hideGeminiSidebar } from './gemini-private-page.mjs';
 import { browserPool } from './gemini-pool.mjs';
 import { signInRequired, removeOwned, regularSession, serialQueue, verificationGate, audit } from './gemini-regular.mjs';
 import { workspace, workspaceRoot, workspaceTool } from './gemini-workspace.mjs';
+import { taskMonitor } from './gemini-monitor.mjs';
 import { collectTask, fingerprint, taskAction, taskStore } from './gemini-tasks.mjs';
 import { directoryFor, startEdge, profileFor, acquireProfile } from './start-gemini-edge.mjs';
 import { once } from 'node:events';
@@ -371,23 +372,67 @@ if (regular) {
 const background = process.env.GEMINI_ASYNC === '1' && !process.argv.includes('--once');
 if (background) {
   TOOL.inputSchema.properties.background = { type: 'boolean', description: 'Task returns a durable ID after submission. Chat returns a connection-local ID after 90s or immediately if true. False keeps synchronous mode.' };
-  tools.push({ name: 'gemini_job', description: 'Task IDs survive restart. Chat IDs require this connection. Poll result until complete. Cancel stops local collection.',
+  tools.push({ name: 'gemini_job', description: 'Use wait once for saved Tasks. Returns the final answer when ready, subject to client timeout. Chat IDs require this connection and result. Cancel stops local collection.',
     inputSchema: { type: 'object', required: ['id', 'action'], additionalProperties: false, properties: {
-      id: { type: 'string' }, action: { type: 'string', enum: ['status', 'result', 'cancel'] },
+      id: { type: 'string' }, action: { type: 'string', enum: ['status', 'result', 'wait', 'cancel'] },
     } } });
 }
 let inputClosed = false;
 const jobs = new Map();
 const saved = taskStore(root || 'prompt-only');
 const profileKey = account => fingerprint(directoryFor(profileFor(account)));
+const prefixURI = 'gemini-task://jobs/';
+function taskCall(id,action,signal) {
+  return taskAction(saved,id,action,profileKey,
+    (record,save)=>withTaskPage(record.account,signal,(page,token)=>collectTask(page,token,record,save)),signal);
+}
+const monitor = taskMonitor(saved,(id,signal)=>taskCall(id,'status',AbortSignal.any([signal,verification.signal])),
+  id=> {
+    if (inputClosed) return;
+    const payload = JSON.stringify({jsonrpc:'2.0',method:'notifications/resources/updated',params:{uri:prefixURI+id}});
+    recordMetrics('response',payload);
+    process.stdout.write(payload+'\n');
+  });
+function resourceRequest(message) {
+  const {method,id}=message;
+  if (method==='resources/list') return reply(id,{resources:[]});
+  if (method==='resources/templates/list') return reply(id,{resourceTemplates:[
+    {uriTemplate:prefixURI+'{id}',name:'Saved Gemini Task status',mimeType:'text/plain'}]});
+  const uri=message.params?.uri;
+  const job=typeof uri==='string' && uri.startsWith(prefixURI) && uri.slice(prefixURI.length);
+  try {
+    if (!job || !saved.load(job)) return fail(id,-32002,'Unknown Task resource.');
+    if (method==='resources/read') return reply(id,{contents:[{uri,mimeType:'text/plain',text:monitor.status(job)}]});
+    if (method==='resources/unsubscribe') { monitor.unsubscribe(job); return reply(id,{}); }
+    if (method==='resources/subscribe') {
+      reply(id,{});
+      monitor.watch(job,true);
+      return;
+    }
+    fail(id,-32601,'Unknown resource method.');
+  } catch (error) { fail(id,-32002,'Task resource unavailable.'); }
+}
 async function recover(message,args) {
   const controller = new AbortController();
   if (active.has(message.id)) return fail(message.id,-32600,'Duplicate request.');
   active.set(message.id,controller);
   try {
     const signal = AbortSignal.any([controller.signal,verification.signal]);
-    const result = await taskAction(saved,args.id,args.action,profileKey,
-      (record,save)=>withTaskPage(record.account,signal,(page,token)=>collectTask(page,token,record,save)),signal);
+    if (args.action==='wait') await monitor.wait(args.id,signal);
+    // Legacy result calls share the monitor, avoiding a second collector at the due time.
+    if (monitor.watching(args.id)) {
+      if (args.action==='status') return reply(message.id,note('running'));
+      if (args.action==='result') {
+        const timeout=AbortSignal.timeout(85000);
+        try { await monitor.wait(args.id,AbortSignal.any([signal,timeout])); }
+        catch (error) {
+          if (timeout.aborted && !signal.aborted) return reply(message.id,note('running'));
+          throw error;
+        }
+      }
+    }
+    const result = await taskCall(args.id,args.action==='wait'?'result':args.action,signal);
+    if (result) monitor.refresh(args.id);
     if (!result) return fail(message.id,-32602,'Unknown or expired job.');
     reply(message.id,{...note(result.text),...(result.isError && {isError:true})});
   } catch (error) {
@@ -406,12 +451,13 @@ async function handle(message) {
   if (message.method === 'initialize') {
     return reply(message.id, {
       protocolVersion: '2024-11-05',
-      capabilities: { tools: {} },
-      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. For long-document review, use gemini_run folder and attachments with approved staged ZIP/PDF/text files. Keep prompts short, never paste oversized files or route uploads through the editing tool. Use auto routing unless a strategy is clear. Request Task only with permission. When gemini_run returns a job ID, call gemini_job result until complete. Keep unsupported edits local.' +
+      capabilities: { tools: {}, ...(background && {resources:{subscribe:true}}) },
+      ...(root && { instructions: 'Answer short questions and make small edits locally unless delegation is explicit. Prefer gemini_workspace for substantial bounded coding tasks. For long-document review, use gemini_run folder and attachments with approved staged ZIP/PDF/text files. Keep prompts short, never paste oversized files or route uploads through the editing tool. Use auto routing unless a strategy is clear. Request Task only with permission. For saved Tasks use gemini_job wait once, or subscribe to gemini-task://jobs/{id} and fetch result after notification. Keep unsupported edits local.' +
         (staging ? ' Stage approved copies in a fresh subfolder of ' + staging + '. Review before copying edits back.' : '') }),
       serverInfo: { name: 'gemini-edge-mcp', version: '0.1.0' },
     });
   }
+  if (background && message.method.startsWith('resources/')) return resourceRequest(message);
   if (message.method === 'tools/list') return reply(message.id, { tools });
   if (message.method !== 'tools/call') return fail(message.id, -32601, `Unsupported method: ${message.method}`);
   const name = message.params?.name;
@@ -419,8 +465,9 @@ async function handle(message) {
   const args = message.params?.arguments || {};
   if (name === 'gemini_job') {
     const job = jobs.get(args.id);
-    if (!['status','result','cancel'].includes(args.action)) return fail(message.id,-32602,'Invalid action.');
+    if (!['status','result','wait','cancel'].includes(args.action)) return fail(message.id,-32602,'Invalid action.');
     if (!job) return recover(message,args);
+    if (args.action === 'wait') return fail(message.id,-32602,'Use result for Chat jobs.');
     if (args.action === 'result') {
       if (job.waiters.size >= 4) return fail(message.id, -32000, 'Too many pending result requests.');
       if (!job.result) await new Promise(resolve => {
@@ -496,6 +543,7 @@ async function handle(message) {
         saved.save(taskId,{...data,account:selection.account,profile:profileKey(selection.account),
           trace:args.trace===true,state:'running',updated:now,deadline,delay:60000,next:now+60000});
         observed.persisted = true;
+        if (!inputClosed) monitor.watch(taskId);
       } : undefined,
       maxOutputChars, rawCode, selection, observed,
       signal: controller.signal,
@@ -572,6 +620,7 @@ if (!import.meta.main) {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('close', () => {
     inputClosed = true;
+    monitor.close();
     for (const job of jobs.values()) if (job.detached && !job.result) job.controller.abort(new Error('Disconnected.'));
   });
   input.on('line', line => {

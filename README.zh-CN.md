@@ -6,7 +6,7 @@
 
 - `gemini_run` 根据任务选择模型、思考强度及模式，支持手动指定账号及上传经批准的文档。
 - `gemini_workspace` 仅发送指定文件，默认预览，经授权后验证并写入。
-- 开启 `GEMINI_ASYNC=1` 后，Task 提交成功即释放浏览器标签页。保存返回的任务 ID，重启 MCP 后可用 `gemini_job` 继续查询原任务。后台 Chat 仍需保持原连接。详见[恢复说明](GEMINI_EDGE_SUBAGENT.md#recovering-a-saved-task)。
+- 开启 `GEMINI_ASYNC=1` 后，服务器会自动监控已提交的 Task。宿主可订阅完成通知，也可调用一次 `gemini_job` 的 `wait`。重启后使用原 ID 重新订阅或等待。后台 Chat 仍需保持原连接。详见[恢复说明](GEMINI_EDGE_SUBAGENT.md#recovering-a-saved-task)。
 
 [并发测试报告](GEMINI_LAYOUT.md) 同时记录失败与清理限制。普通对话模式会错开提交，及时关闭已完成的标签页，遇到 Google 人工验证即停止当前 MCP 连接的请求。默认确认删除操作后不再重新访问对话，可用 `GEMINI_VERIFY_DELETION=1` 启用严格复查。并发上限允许排队，不保证远端同时运行同样数量的任务。
 
